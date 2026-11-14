@@ -113,3 +113,19 @@ def test_reach_multicolor_streams_its_instruction_into_the_memory(reveal):
     else:
         assert memories[0] == padded[:1] + [0] * 7 and memories[len(ids) - 1] == padded
         assert all(memory == padded for memory in memories[len(ids) - 1 :])  # Repeats at steps 20 and 40.
+
+
+def test_push_multicolor_episodes_end_after_push_reds_50_steps():
+    pytest.importorskip("multi_object_fetch.language")
+    language = {"memory_length": 8, "repeat_task_every": 20, "reveal": "full"}
+    env = envs.make_env("mof", "PushMulticolor_2to2Distractors_Dense-v1", (64, 64), 50, 2, seed=0, language=language)
+    obs, done, steps = env.reset(), False, 0
+    stream = env.env.env.env.env  # VariableDistractorsWrapper > Pixels > LanguageMemory > LanguageWrapper.
+    assert stream.env.unwrapped.instruction.startswith("push the ")
+    ids = np.atleast_1d(stream.token_cache[stream.env.unwrapped.instruction]).tolist()
+    assert obs["tokens"].tolist() == ids + [0] * (8 - len(ids))
+    while not done:
+        obs, _, done, info = env.step(torch.zeros(env.action_space.shape))
+        steps += 1
+    # Our time limit ends the episode; the fork's gym limit (200 simulator steps) would end it at 100.
+    assert steps == 50 and info["TimeLimit.truncated"] and "success" in info and "target_color" in info

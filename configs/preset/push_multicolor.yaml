@@ -1,0 +1,13 @@
+# @package _global_
+# push_red on PushMulticolor: the reward predictor, actor and critic read the instruction memory; the PushRed SAVi
+# (8 slots) stays frozen. Oracle: model.env.language.reveal=full. Vision-only baseline: model.env.language=null
+# model.language=null.
+defaults:
+  - push_red
+  - override /environment@model.env: push_multicolor
+
+experiment: push_multicolor_4layers_savi8
+
+model:
+  language:  # The heads' LanguageEncoder.
+    embed_dim: 32

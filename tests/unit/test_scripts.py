@@ -253,6 +253,22 @@ def test_reach_multicolor_preset_streams_the_instruction_to_the_heads():
     assert baseline.model.env.language is None and baseline.model.language is None
 
 
+def test_push_multicolor_preset_is_push_red_with_instructions():
+    language = {"memory_length": 8, "repeat_task_every": 20, "reveal": "stream"}
+    with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
+        cfg = compose("train_sold", overrides=["preset=push_multicolor"])
+        push_red = compose("train_sold", overrides=["preset=push_red"])
+    assert cfg.model.env.name == "PushMulticolor_0to4Distractors_Dense-v1"
+    assert cfg.model.env.max_episode_steps == 50 and cfg.model.env.language == language  # PushRed's episode length.
+    assert cfg.model.language == {"embed_dim": 32} and cfg.experiment == "push_multicolor_4layers_savi8"
+    assert cfg.model.autoencoder.checkpoint_path.endswith("savi/push_red/latest.ckpt")  # 8 slots, frozen.
+    # Everything else is push_red's.
+    multicolor, red = OmegaConf.to_container(cfg), OmegaConf.to_container(push_red)
+    del multicolor["model"]["env"]["language"]
+    multicolor["model"]["env"]["name"], multicolor["model"]["language"] = red["model"]["env"]["name"], None
+    assert {**multicolor, "experiment": red["experiment"]} == red
+
+
 def test_train_sold_reads_no_instructions_by_default():
     with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
         cfg = compose("train_sold")
@@ -284,7 +300,7 @@ def test_train_sold_trains_8_environments_in_bfloat16_by_default():
 
 
 # ---------------------------------------------------------------------------------- all scripts
-@pytest.mark.parametrize("environment", ["reach_red", "push_red", "pick_red", "reach_multicolor"])
+@pytest.mark.parametrize("environment", ["reach_red", "push_red", "pick_red", "reach_multicolor", "push_multicolor"])
 def test_training_and_evaluation_share_the_environment_configs(environment):
     with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
         train = compose("train_sold", overrides=[f"environment@model.env={environment}"]).model.env
