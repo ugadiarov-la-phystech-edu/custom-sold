@@ -122,8 +122,9 @@ python train_sold.py preset=reach_multicolor                                    
 python train_sold.py preset=reach_multicolor model.env.language.reveal=full          # oracle: the whole instruction from step 0
 python train_sold.py preset=reach_multicolor model.env.language=null model.language=null  # vision only
 ```
-`preset=push_multicolor` does the same for PushMulticolor with the PushRed SAVi, in PushRed's 50-step episodes (Reach
-Multicolor keeps the fork's 50 steps, twice ReachRed's 25; `model.env.max_episode_steps=25` matches ReachRed).
+`preset=push_multicolor` and `preset=pick_multicolor` do the same for PushMulticolor and PickMulticolor with the PushRed
+SAVi frozen, in PushRed's and PickRed's 50-step episodes (Reach Multicolor keeps the fork's 50 steps, twice ReachRed's
+25; `model.env.max_episode_steps=25` matches ReachRed).
 
 
 <details>

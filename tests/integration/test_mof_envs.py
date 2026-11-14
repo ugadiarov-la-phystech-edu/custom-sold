@@ -115,13 +115,15 @@ def test_reach_multicolor_streams_its_instruction_into_the_memory(reveal):
         assert all(memory == padded for memory in memories[len(ids) - 1 :])  # Repeats at steps 20 and 40.
 
 
-def test_push_multicolor_episodes_end_after_push_reds_50_steps():
+@pytest.mark.parametrize("task, verb", [("Push", "push"), ("Pick", "pick up")])
+def test_push_and_pick_multicolor_episodes_end_after_the_red_tasks_50_steps(task, verb):
     pytest.importorskip("multi_object_fetch.language")
     language = {"memory_length": 8, "repeat_task_every": 20, "reveal": "full"}
-    env = envs.make_env("mof", "PushMulticolor_2to2Distractors_Dense-v1", (64, 64), 50, 2, seed=0, language=language)
+    name = f"{task}Multicolor_2to2Distractors_Dense-v1"
+    env = envs.make_env("mof", name, (64, 64), 50, 2, seed=0, language=language)
     obs, done, steps = env.reset(), False, 0
     stream = env.env.env.env.env  # VariableDistractorsWrapper > Pixels > LanguageMemory > LanguageWrapper.
-    assert stream.env.unwrapped.instruction.startswith("push the ")
+    assert stream.env.unwrapped.instruction.startswith(f"{verb} the ")
     ids = np.atleast_1d(stream.token_cache[stream.env.unwrapped.instruction]).tolist()
     assert obs["tokens"].tolist() == ids + [0] * (8 - len(ids))
     while not done:
