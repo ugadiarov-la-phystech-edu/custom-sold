@@ -1,8 +1,10 @@
+from collections.abc import Mapping
 import gym
 import os
 from sold.envs.from_gym import make_env as make_gym_env
+from sold.envs.wrappers.instruction import StaticInstruction
 from sold.envs.wrappers.to_tensor import ToTensor
-from typing import Optional
+from typing import Any, Optional
 
 
 def make_env(
@@ -12,7 +14,11 @@ def make_env(
     max_episode_steps: int,
     action_repeat: int,
     seed: int | None = None,
+    instruction: Mapping[str, Any] | None = None,
 ) -> gym.Env:
+    """instruction: the StaticInstruction arguments (e.g. {max_length: 8}), for the gym and mof suites."""
+    if instruction and suite not in ("gym", "mof"):
+        raise ValueError(f"Instructions need the gym or mof suite, got {suite!r}.")
     os.environ["MUJOCO_GL"] = "egl"  # MuJoCo rendering backend; set before importing a MuJoCo suite.
     if suite == "gym":
         env = make_gym_env(name, image_size, max_episode_steps, action_repeat, seed)
@@ -37,5 +43,7 @@ def make_env(
         env = ToTensorDict(env)
     else:
         raise ValueError(f"Unsupported environment suite: {suite}")
+    if instruction:  # None or empty: no instruction.
+        env = StaticInstruction(env, **instruction)
     env = ToTensor(env)
     return env

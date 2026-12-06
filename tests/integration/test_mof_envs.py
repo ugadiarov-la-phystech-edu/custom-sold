@@ -52,6 +52,28 @@ def test_reach_episodes_last_max_episode_steps():
     assert steps == 50
 
 
+def test_static_instruction_of_multicolor_episodes():
+    pytest.importorskip("multi_object_fetch.language")
+    from sold.envs.wrappers.instruction import load_token_cache
+
+    cache = load_token_cache()
+    random.seed(0)  # The distractor count is drawn with random, each count's environment has its own seed.
+    env = envs.make_env(
+        "mof", "ReachMulticolor_0to4Distractors_Dense-v1", (64, 64), 50, 2, seed=0, instruction={"max_length": 8}
+    )
+    sentences = set()
+    for _ in range(4):
+        env.reset()
+        ids, expected = env.instruction_ids.copy(), np.atleast_1d(cache[env.instruction]).tolist()
+        assert ids[: len(expected)].tolist() == expected and not ids[len(expected) :].any()
+        for _ in range(3):
+            env.step(torch.zeros(env.action_space.shape))
+            assert np.array_equal(env.instruction_ids, ids)  # Constant within the episode.
+        sentences.add(env.instruction)
+    assert len(sentences) > 1  # The target color changes between episodes.
+    env.close()
+
+
 # BUGS_AND_PITFALLS.md #11 (fixed).
 def test_the_seed_makes_environments_reproducible():
     first = [

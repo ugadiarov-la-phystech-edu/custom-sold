@@ -31,7 +31,7 @@ Each open code issue in `BUGS_AND_PITFALLS.md` has a test next to the related un
 | `unit/` | One file per source area: models, datasets, environments, utils, training loop, `SOLDModule`, script functions. Plus environment checks (`test_environment.py`: LFS checkpoints, pinned versions). Regression tests for fixed items of `BUGS_AND_PITFALLS.md` sit next to the related unit tests, under a `# BUGS_AND_PITFALLS.md #<number> (fixed).` comment. |
 | `integration/` | The four Hydra entry points run in-process with the real `configs/` at toy sizes (`slow`), and the real multi-object-fetch environments (`mujoco`). |
 | `golden/` | Outputs of the released checkpoints and of SOLD's losses compared with stored tensors in `golden/data/`. Also a tiny SOLD checkpoint in the pre-refactoring format (`golden/data/legacy_tiny_sold.ckpt`, see `references.py`), which must keep loading, giving the same outputs and resuming. |
-| `conftest.py`, `fakes.py` | Tiny SAVi/SOLD builders, a deterministic pixel environment (`FakePixel-v0`, used through SOLD's real wrapper stack), and fake `dm_control`, `gymnasium`, `tensordict` and `wandb` modules. |
+| `conftest.py`, `fakes.py` | Tiny SAVi/SOLD builders, a deterministic pixel environment (`FakePixel-v0`, used through SOLD's real wrapper stack), its variant with a per-episode instruction (`FakeInstruction-v0`, `FakeInstructionEnv`, with the made-up `FAKE_TOKEN_CACHE`), and fake `dm_control`, `gymnasium`, `tensordict` and `wandb` modules. |
 
 ## When a test fails during a refactor
 
