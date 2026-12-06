@@ -143,9 +143,9 @@ An environment config's `instruction: {max_length: L}` gives the agent the episo
 step, as T5 token ids (`sold/envs/wrappers/instruction.py`); they are stored with every step in the replay buffer.
 With `model.language`, the reward predictor, actor and critic read it: in every head the instruction's words attend
 over each step's slots (and a null token), and the grounded words, averaged, join the step's output token
-(`sold/modeling/sold/grounding.py`). SAVi and the dynamics model stay vision-only. The words are learned embeddings of
-the ids; with `model.language.embeddings=t5`, the frozen T5-small encoder outputs of the whole sentence, cached by
-multi_object_fetch (`language/embeds.pkl`), instead.
+(`sold/modeling/sold/grounding.py`). SAVi and the dynamics model stay vision-only. In the presets the words are the
+frozen T5-small encoder outputs of the whole sentence, cached by multi_object_fetch (`language/embeds.pkl`);
+`model.language.embeddings=learned` uses learned embeddings of the ids instead.
 ```bash
 python train_sold.py preset=reach_multicolor_s5a   # Also push_multicolor_s5a and pick_multicolor_s5a.
 # Vision-only baseline: switch off the instruction and the heads' language together, under its own experiment name.
