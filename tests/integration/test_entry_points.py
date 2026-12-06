@@ -55,6 +55,8 @@ def sold_overrides(run_dir, savi_checkpoint, **values):
     ]
     for component in ["dynamics_predictor", "actor", "critic", "reward_predictor"]:
         overrides += [f"model.{component}.{item}" for item in PREDICTOR]
+    # One environment in float32, unless a test asks otherwise.
+    values = {"num_envs": 1, "autocast.dtype": "null"} | values
     overrides += [f"{key}={value}" for key, value in values.items()]
     return overrides
 

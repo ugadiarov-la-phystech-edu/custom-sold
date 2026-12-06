@@ -244,12 +244,12 @@ def test_train_sold_compiles_with_cuda_graphs_by_default():
     assert cfg.compile.mode == "reduce-overhead" and cfg.compile.stages is None
 
 
-def test_train_sold_trains_in_float32_by_default():
+def test_train_sold_trains_8_environments_in_bfloat16_by_default():
     from sold.train_sold import SOLDModule
 
     with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
         cfg = compose("train_sold")
-    assert cfg.autocast.dtype is None
+    assert cfg.num_envs == 8 and cfg.autocast.dtype == "bfloat16"
     # With bfloat16, SAVi's encoding stays float32: slots are the same in training and action selection.
     assert set(cfg.autocast.stages) == set(SOLDModule.STAGES) - {"autoencoder", "encode"}
 

@@ -86,7 +86,7 @@ python train_sold.py compile.mode=null
 `compile.mode=default` compiles without CUDA graphs; `compile.stages` limits it to some stages (see `SOLDModule.STAGES`).
 `autocast.dtype=bfloat16` runs the matmuls, convolutions and attention of the stages in `autocast.stages` in bfloat16
 (all but SAVi's encoding by default); distributions, losses, returns, parameters and optimizer states stay float32.
-It is off by default: its effect on learning curves has not been compared with float32 runs yet.
+It is on by default; `autocast.dtype=null` trains in float32.
 
 A checkpoint is written after every evaluation (`model.eval_freq` steps) and replaces the run's earlier ones;
 `model.keep_last_checkpoint_only=False` keeps them all. A run resumes from one of its checkpoints with `checkpoint=PATH`.
@@ -97,9 +97,10 @@ files (about 15 GB) next to each checkpoint, for runs whose log directory may be
 point to their buffer: rebuild its `bookkeeping.pt` with `scripts/rebuild_replay_buffer_bookkeeping.py` and pass the
 directory as `replay_buffer=DIR`.
 
-Several environments can be stepped in parallel, each in its own process, with batched action selection:
+By default 8 environments are stepped in parallel, each in its own process, with batched action selection;
+`num_envs=1` steps a single environment in the main process:
 ```bash
-python train_sold.py preset=push_red num_envs=8
+python train_sold.py preset=push_red num_envs=1
 ```
 The number of updates per environment step stays the same, so runs remain comparable. The environments' episodes must
 end together (multi_object_fetch episodes always last `max_episode_steps`). Evaluation runs at the first episode end after
