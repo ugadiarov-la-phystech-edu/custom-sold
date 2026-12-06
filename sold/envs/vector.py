@@ -1,14 +1,17 @@
 """Batches of environments: reset and step take and return one entry per environment.
 
 SingleEnv runs one environment in-process as a batch of one; VectorEnv runs each environment in its own process, so that
-their steps run in parallel. Both expose num_envs, the single environment's action_space and max_episode_steps.
+their steps run in parallel. Both expose num_envs, the single environment's action_space and max_episode_steps. reset
+and step take optional indices: only those environments are reset or stepped, and the results are theirs, in that order,
+so that each environment can end and restart its episodes on its own.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 import gym
 import multiprocessing
 from multiprocessing.connection import Connection
 import numpy as np
+import operator
 import random
 import signal
 import torch
@@ -27,14 +30,58 @@ class SingleEnv:
     def __getattr__(self, name: str) -> Any:
         return getattr(self.env, name)
 
-    def reset(self) -> torch.Tensor:
-        """The first observations, shape (1, ...)."""
+    def reset(self, indices: Sequence[int] | None = None) -> torch.Tensor:
+        """The first observations, shape (1, ...); indices: None or [0]."""
+        check_indices(indices, self.num_envs)
         return self.env.reset().unsqueeze(0)
 
-    def step(self, actions: torch.Tensor) -> tuple[torch.Tensor, list[float], list[bool], list[dict[str, Any]]]:
-        """actions: (1, action_dim). Returns the observations (1, ...) and lists of the rewards, dones and infos."""
+    def step(
+        self, actions: torch.Tensor, indices: Sequence[int] | None = None
+    ) -> tuple[torch.Tensor, list[float], list[bool], list[dict[str, Any]]]:
+        """actions: (1, action_dim); indices: None or [0]. Returns the observations (1, ...) and lists of the rewards,
+        dones and infos."""
+        check_indices(indices, self.num_envs)
+        check_actions(actions, self.num_envs)
         obs, reward, done, info = self.env.step(actions[0])
         return obs.unsqueeze(0), [reward], [done], [info]
+
+
+def check_indices(indices: Sequence[int] | None, num_envs: int) -> list[int]:
+    """The environments indices selects (all if None); raises unless they are distinct integers in range(num_envs).
+    Booleans are rejected: a mask such as the dones is not a list of indices."""
+    if indices is None:
+        return list(range(num_envs))
+    indices = list(indices)
+    if any(_is_bool(index) or not _is_integer(index) for index in indices):
+        raise ValueError(f"Environment indices {indices} must be integers, not a mask.")
+    indices = [operator.index(index) for index in indices]
+    if not indices:
+        raise ValueError("Select at least one environment.")
+    if any(not 0 <= index < num_envs for index in indices):
+        raise ValueError(f"Environment indices {indices} out of range for {num_envs} environments.")
+    if len(set(indices)) < len(indices):
+        raise ValueError(f"Environment indices {indices} repeat an environment.")
+    return indices
+
+
+def _is_bool(index: Any) -> bool:
+    if isinstance(index, torch.Tensor):
+        return index.dtype == torch.bool
+    return isinstance(index, (bool, np.bool_))
+
+
+def _is_integer(index: Any) -> bool:
+    try:
+        operator.index(index)
+    except TypeError:
+        return False
+    return True
+
+
+def check_actions(actions: torch.Tensor, num_envs: int) -> None:
+    """Raise unless actions has one row per environment: step takes the rows of the environments it steps."""
+    if actions.shape[0] != num_envs:
+        raise ValueError(f"Expected actions for all {num_envs} environments, got {tuple(actions.shape)}.")
 
 
 def env_worker(connection: Connection, env_factory: Callable[..., gym.Env], seed: int) -> None:
@@ -73,7 +120,8 @@ class VectorEnv:
     """num_envs environments, each built by env_factory(seed=seed + 1000 * index) in its own process.
 
     The processes are started with "spawn": fresh interpreters, each with its own rendering context and without the
-    trainer's CUDA state. Steps are sent to all environments before the results are gathered, so they run in parallel.
+    trainer's CUDA state. Steps are sent to the stepped environments (all by default) before their results are gathered,
+    so they run in parallel.
     A worker's error is raised in the trainer with the worker's traceback.
     """
 
@@ -95,28 +143,42 @@ class VectorEnv:
         self.action_space, self.max_episode_steps = self._gather()[0]
         self.action_space.seed(seed)  # The trainer samples random actions from it.
 
-    def _gather(self) -> list[Any]:
+    def _send(self, indices: Sequence[int], command: str, actions: np.ndarray | None = None) -> None:
+        """Send command to the workers indices (with each one's row of actions); a failed send closes them all."""
+        for index in indices:
+            try:
+                self.connections[index].send((command, None if actions is None else actions[index]))
+            except (BrokenPipeError, OSError) as error:  # The worker has ended; earlier requests go unanswered.
+                self.close()
+                raise RuntimeError(f"Environment worker {index} is gone.") from error
+
+    def _gather(self, indices: Sequence[int] | None = None) -> list[Any]:
+        """The replies of the workers indices (all if None), in that order."""
         results = []
-        for index, connection in enumerate(self.connections):
-            status, result = connection.recv()
+        for index in range(self.num_envs) if indices is None else indices:
+            status, result = self.connections[index].recv()
             if status == "error":
                 self.close()
                 raise RuntimeError(f"Environment worker {index} failed:\n{result}")
             results.append(result)
         return results
 
-    def reset(self) -> torch.Tensor:
-        """The first observations, (num_envs, ...)."""
-        for connection in self.connections:
-            connection.send(("reset", None))
-        return torch.from_numpy(np.stack(self._gather()))
+    def reset(self, indices: Sequence[int] | None = None) -> torch.Tensor:
+        """The first observations of the environments indices (all if None), (len(indices), ...)."""
+        indices = check_indices(indices, self.num_envs)
+        self._send(indices, "reset")
+        return torch.from_numpy(np.stack(self._gather(indices)))
 
-    def step(self, actions: torch.Tensor) -> tuple[torch.Tensor, list[float], list[bool], list[dict[str, Any]]]:
-        """actions: (num_envs, action_dim). Returns the observations (num_envs, ...) and lists of the rewards, dones and
-        infos."""
-        for connection, action in zip(self.connections, actions.detach().cpu().numpy()):
-            connection.send(("step", action))
-        obs, rewards, dones, infos = zip(*self._gather())
+    def step(
+        self, actions: torch.Tensor, indices: Sequence[int] | None = None
+    ) -> tuple[torch.Tensor, list[float], list[bool], list[dict[str, Any]]]:
+        """actions: (num_envs, action_dim), of which only the rows of indices (all environments if None) are taken.
+        Returns their observations (len(indices), ...) and lists of their rewards, dones and infos."""
+        indices = check_indices(indices, self.num_envs)
+        check_actions(actions, self.num_envs)  # Before sending: a request without its reply read desyncs the pipes.
+        actions = actions.detach().cpu().numpy()
+        self._send(indices, "step", actions)
+        obs, rewards, dones, infos = zip(*self._gather(indices))
         return torch.from_numpy(np.stack(obs)), list(rewards), list(dones), list(infos)
 
     def close(self) -> None:

@@ -83,6 +83,18 @@ def make_broken_env(seed=None):
     raise ValueError("broken environment")
 
 
+def make_env_failing_from_seed_1000(seed=None):
+    """A fake environment whose steps raise for seeds from 1000 on (VectorEnv's workers but the first)."""
+    env = make_fake_env(seed=seed)
+    if seed is not None and seed >= 1000:
+
+        def failing_step(action):
+            raise ValueError("step failed")
+
+        env.step = failing_step
+    return env
+
+
 class FakeBatchEnv:
     """num_envs fake environments stepped in-process, with the interface of sold.envs.vector.VectorEnv.
 
@@ -100,11 +112,17 @@ class FakeBatchEnv:
         self.max_episode_steps = self.envs[0].max_episode_steps
         self.closed = False
 
-    def reset(self):
-        return torch.stack([env.reset() for env in self.envs])
+    def reset(self, indices=None):
+        from sold.envs.vector import check_indices
 
-    def step(self, actions):
-        obs, rewards, dones, infos = zip(*[env.step(action) for env, action in zip(self.envs, actions)])
+        return torch.stack([self.envs[index].reset() for index in check_indices(indices, self.num_envs)])
+
+    def step(self, actions, indices=None):
+        from sold.envs.vector import check_actions, check_indices
+
+        indices = check_indices(indices, self.num_envs)
+        check_actions(actions, self.num_envs)
+        obs, rewards, dones, infos = zip(*[self.envs[index].step(actions[index]) for index in indices])
         return torch.stack(obs), list(rewards), list(dones), list(infos)
 
     def close(self):
