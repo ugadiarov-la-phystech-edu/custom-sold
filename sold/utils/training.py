@@ -186,11 +186,16 @@ class OnlineModule(nn.Module, ABC):
 
     @abstractmethod
     def select_action(
-        self, obs: torch.Tensor, is_first: bool | torch.Tensor = False, mode: str = "train"
+        self,
+        obs: torch.Tensor,
+        is_first: bool | torch.Tensor = False,
+        mode: str = "train",
+        instruction: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """The actions (num_envs, action_dim) after observing obs (num_envs, ...), in mode "train" (sampled), "eval"
         (mode) or "random"; is_first marks the first step of each environment's episode: a (num_envs,) bool tensor, or
-        a bool for all of them."""
+        a bool for all of them; instruction: the episodes' instruction ids (num_envs, max_length), for environments
+        with instructions."""
 
     @abstractmethod
     def training_step(self, batch: dict[str, torch.Tensor], visualize: bool = False) -> dict[str, Any]:
@@ -306,6 +311,7 @@ class OnlineModule(nn.Module, ABC):
         with self.timings.measure("replay_buffer/add_step"):
             for env_index, env_obs, reward, done in zip(indices, obs, rewards, dones):
                 step = {"obs": env_obs, "action": self.runner.action[env_index], "reward": reward}
+                step |= self._instruction_field(env_index)
                 self.replay_buffer.add_step(step, done=done, stream=env_index)
                 if done:
                     self.finished_returns.append(self.replay_buffer.last_episode_return)
@@ -328,7 +334,7 @@ class OnlineModule(nn.Module, ABC):
         with self.timings.measure("replay_buffer/add_step" if every else "replay_buffer/add_first_step"):
             for env_index, env_obs in zip(indices, obs):
                 first = {"obs": env_obs, "action": self._nan_action(), "reward": torch.tensor(float("nan"))}
-                self.replay_buffer.add_step(first, stream=env_index)
+                self.replay_buffer.add_step(first | self._instruction_field(env_index), stream=env_index)
         if log:
             self.log("train/num_episodes", self.num_episodes)
             self.log("train/num_steps", self.num_steps)
@@ -375,11 +381,19 @@ class OnlineModule(nn.Module, ABC):
             raise ValueError(f"Unknown stages {sorted(unknown)}; expected some of {self.STAGES}.")
         return stages
 
-    def _policy(self, obs: torch.Tensor, is_first: bool | torch.Tensor, mode: str) -> torch.Tensor:
+    def _instruction_field(self, env_index: int) -> dict[str, torch.Tensor]:
+        """The replay buffer's instruction field of an environment's step: its episode's ids, if it has any."""
+        instruction = self.runner.instruction
+        return {} if instruction is None else {"instruction": instruction[env_index]}
+
+    def _policy(
+        self, obs: torch.Tensor, is_first: bool | torch.Tensor, mode: str, instruction: torch.Tensor | None = None
+    ) -> torch.Tensor:
         if self.cudagraphs:  # Outputs of earlier replays are copied out by now.
             torch.compiler.cudagraph_mark_step_begin()
+        kwargs = {} if instruction is None else {"instruction": instruction.to(self.device)}
         # select_action reads last_action to encode the next observation.
-        self.last_action[:] = self.select_action(obs.to(self.device), is_first=is_first, mode=mode)
+        self.last_action[:] = self.select_action(obs.to(self.device), is_first=is_first, mode=mode, **kwargs)
         return self.last_action
 
     def _nan_action(self) -> torch.Tensor:

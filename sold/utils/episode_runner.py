@@ -13,8 +13,9 @@ class EpisodeRunner:
     False), and reset starts new episodes in some or all of them. The policy is called as policy(obs, is_first=...,
     mode=...) with the observations of all environments (static shapes) and returns their actions; is_first (num_envs,)
     marks the first step of each episode, and also every environment without an episode in progress, whose action is
-    dropped. timings records env_reset, action_selection (with the actions' copy to the CPU) and env_step under the
-    phase "collect" or "eval".
+    dropped. For environments with instructions (env.instruction_ids), the policy also gets instruction=..., each
+    environment's episode instruction ids (num_envs, max_length). timings records env_reset, action_selection (with the
+    actions' copy to the CPU) and env_step under the phase "collect" or "eval".
     """
 
     def __init__(self, env: Any, policy: Callable[..., torch.Tensor], timings: Timings | None = None) -> None:
@@ -24,6 +25,7 @@ class EpisodeRunner:
         num_envs = env.num_envs
         self.obs: torch.Tensor | None = None  # Each environment's last observation, (num_envs, ...).
         self.action: torch.Tensor | None = None  # The last actions chosen, (num_envs, action_dim) on the CPU.
+        self.instruction: torch.Tensor | None = None  # Each episode's instruction ids, (num_envs, max_length).
         self.done = torch.ones(num_envs, dtype=torch.bool)  # No episode in progress.
         self.is_first = torch.ones(num_envs, dtype=torch.bool)  # The next step is the first of its episode.
 
@@ -46,6 +48,7 @@ class EpisodeRunner:
             if self.obs is None:  # The other environments have no observation yet.
                 self.obs = obs.new_zeros((num_envs, *obs.shape[1:]))
             self.obs = self._replace_rows(self.obs, indices, obs)
+        self.instruction = getattr(self.env, "instruction_ids", None)  # With the rows of the new episodes.
         self.done[indices], self.is_first[indices] = False, True
         return obs
 
@@ -60,7 +63,8 @@ class EpisodeRunner:
         assert self.obs is not None  # Set by the reset that started the episodes.
         every = len(indices) == self.env.num_envs
         with self.timings.measure(f"{phase}/action_selection"):
-            self.action = self.policy(self.obs, is_first=self.is_first | self.done, mode=mode).cpu()
+            instruction = {} if self.instruction is None else {"instruction": self.instruction}
+            self.action = self.policy(self.obs, is_first=self.is_first | self.done, mode=mode, **instruction).cpu()
         with self.timings.measure(f"{phase}/env_step"):
             obs, rewards, dones, infos = self.env.step(self.action) if every else self.env.step(self.action, indices)
         self.obs = obs if every else self._replace_rows(self.obs, indices, obs)

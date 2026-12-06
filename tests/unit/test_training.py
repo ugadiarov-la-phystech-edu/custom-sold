@@ -99,6 +99,42 @@ def _runner(timings=None, **env_kwargs):
     return EpisodeRunner(env, policy, timings), calls
 
 
+def test_episode_runner_passes_the_episodes_instruction_to_the_policy():
+    calls = []
+
+    def policy(obs, is_first, mode, instruction):
+        calls.append(instruction.clone())
+        return torch.zeros(obs.shape[0], 2)
+
+    runner = EpisodeRunner(SingleEnv(fakes.make_fake_env(instruction={"max_length": 4})), policy)
+    runner.reset()
+    runner.step("train")
+    runner.step("train")
+    assert torch.equal(runner.instruction, torch.tensor([[352, 646, 0, 0]]))
+    assert [call.tolist() for call in calls] == [[[352, 646, 0, 0]]] * 2
+    runner.done[:] = True
+    runner.play_episode()
+    assert calls[-1].tolist() == [[352, 12, 8, 269]]  # The next episode's instruction.
+
+
+def test_episode_runner_gives_a_restarted_environment_its_new_instruction():
+    calls = []
+
+    def policy(obs, is_first, mode, instruction):
+        calls.append(instruction.clone())
+        return torch.zeros(obs.shape[0], 2)
+
+    env = fakes.FakeBatchEnv(2, episode_lengths=[1, 8], instruction={"max_length": 4})
+    runner = EpisodeRunner(env, policy)
+    runner.reset()
+    assert runner.step("eval")[3] == [True, False]
+    runner.reset([0])
+    runner.step("eval")
+    first, restarted = calls
+    assert first.tolist() == [[352, 646, 0, 0], [352, 12, 8, 269]]  # Environments seeded 0 and 1.
+    assert restarted.tolist() == [[352, 12, 8, 269], [352, 12, 8, 269]]  # Environment 0's next instruction.
+
+
 def test_episode_runner_times_collection_and_evaluation_separately():
     timings = Timings()
     runner, _ = _runner(timings)
@@ -239,10 +275,23 @@ def test_fit_evaluates_and_checkpoints(fitted):
     assert {"eval_episode_0-step=0.mp4", "eval_episode_1-step=0.mp4", "train_episode_2-step=24.mp4"} <= set(videos)
 
 
-def test_fit_stores_no_episode_shorter_than_its_sequences(tmp_path):
+@pytest.fixture
+def buffer_warnings(monkeypatch):
+    """The replay buffer's warnings, recorded where they are raised: an environment package imported by some runs
+    replaces warnings.showwarning, which pytest.warns relies on."""
+    from sold.data import ring_buffer
+
+    messages = []
+    monkeypatch.setattr(
+        ring_buffer, "warnings", SimpleNamespace(warn=lambda message, **kwargs: messages.append(message))
+    )
+    return messages
+
+
+def test_fit_stores_no_episode_shorter_than_its_sequences(tmp_path, buffer_warnings):
     """3-step episodes have 4 observations, fewer than sequence_length=5 (num_context 2 + imagination_horizon 3)."""
-    with pytest.warns(UserWarning, match="not stored, and no episode is stored yet"):
-        sold, logger = _fit(tmp_path, env=fakes.make_fake_env(episode_length=3), max_steps=20)  # They end on their own.
+    sold, logger = _fit(tmp_path, env=fakes.make_fake_env(episode_length=3), max_steps=20)  # They end on their own.
+    assert any("not stored, and no episode is stored yet" in message for message in buffer_warnings)
     assert sold.sequence_length == 5 and sold.num_steps == 20 and sold.num_episodes == 6  # The 7th is unfinished.
     assert sold.replay_buffer.num_episodes == 0 and sold.replay_buffer.info.num_skipped_episodes == 6
     records = read_metrics(logger.log_dir)
@@ -585,6 +634,66 @@ def _fit_three_environments(tmp_path):
     return sold, fit_sold(sold, tmp_path)
 
 
+def _instructed_sold(env, **overrides):
+    """A SOLD that records the instructions it is given and acts without them (its heads do not read them)."""
+    from sold.train_sold import SOLDModule
+    from tests.conftest import tiny_sold_kwargs
+
+    class InstructedSOLD(SOLDModule):
+        def select_action(self, observation, is_first=False, mode="train", instruction=None):
+            self.instructions.append(instruction.cpu().clone())
+            return super().select_action(observation, is_first, mode)
+
+    sold = InstructedSOLD(**tiny_sold_kwargs(env, **overrides))
+    sold.instructions = []
+    return sold
+
+
+def _stored_instructions(buffer):
+    return [buffer.ring_buffer["instruction"][start:end] for start, end in buffer.episode_boundaries]
+
+
+_IDS = [[352, 646, 0, 0], [352, 12, 8, 269]]
+
+
+@pytest.mark.parametrize("num_envs", [1, 2])
+def test_fit_stores_each_episodes_instruction_at_every_step(tmp_path, num_envs):
+    instruction = {"max_length": 4}
+    env = (
+        fakes.make_fake_env(instruction=instruction)
+        if num_envs == 1
+        else fakes.FakeBatchEnv(2, instruction=instruction)
+    )
+    sold = _instructed_sold(env)
+    fit_sold(sold, tmp_path)
+    assert sold.replay_buffer.ring_buffer["instruction"].dtype == np.int64
+    episodes = _stored_instructions(sold.replay_buffer)
+    assert len(episodes) >= 3
+    for episode in episodes:  # Constant over each episode, its reset step included.
+        assert (episode == episode[0]).all() and episode[0].tolist() in _IDS
+    assert {tuple(episode[0]) for episode in episodes} == {tuple(ids) for ids in _IDS}  # Episodes change instruction.
+    assert all(call.shape == (num_envs, 4) and call.tolist()[0] in _IDS for call in sold.instructions)
+    if num_envs == 2:  # The environments (seeds 0 and 1) have different instructions, stored per environment.
+        assert sold.instructions[0].tolist() == _IDS
+        assert episodes[0][0].tolist() != episodes[1][0].tolist()  # The two environments' first stored episodes.
+
+
+def test_fit_resumes_with_the_stored_instructions(tmp_path):
+    env = fakes.make_fake_env(instruction={"max_length": 4})
+    logger = fit_sold(_instructed_sold(env), tmp_path / "first")
+    checkpoint = sorted((Path(logger.log_dir) / "checkpoints").glob("*.ckpt"))[-1]
+    resumed = _instructed_sold(fakes.make_fake_env(instruction={"max_length": 4}), max_steps=60)
+    fit_sold(resumed, tmp_path / "second", checkpoint=checkpoint)
+    assert resumed.num_steps >= 60 and resumed.instructions
+    for episode in _stored_instructions(resumed.replay_buffer):
+        assert (episode == episode[0]).all() and episode[0].tolist() in _IDS
+
+
+def test_a_model_without_language_rejects_instructions(tmp_path):
+    with pytest.raises(ValueError, match="built without language"):
+        fit_sold(make_tiny_sold(fakes.make_fake_env(instruction={"max_length": 4})), tmp_path)
+
+
 def test_fit_with_several_environments(tmp_path):
     sold, logger = _fit_three_environments(tmp_path)
     assert sold.num_envs == 3 and sold.last_action.shape == (3, 2)
@@ -695,10 +804,10 @@ def test_fit_resumes_the_checkpoint_of_staggered_episodes(staggered, tmp_path):
     assert resumed.replay_buffer.episode_lengths == [5, 5, 9, 5, 9, 5]
 
 
-def test_fit_skips_short_episodes_of_some_environments(tmp_path):
+def test_fit_skips_short_episodes_of_some_environments(tmp_path, buffer_warnings):
     """Episodes of 3 and 2 steps (4 and 3 observations) are too short for sequence_length=5; those of 8 are kept."""
-    with pytest.warns(UserWarning, match="not stored"):
-        sold, logger = _fit(tmp_path, env=fakes.FakeBatchEnv(3, episode_lengths=[3, 8, 2]), max_steps=40)
+    sold, logger = _fit(tmp_path, env=fakes.FakeBatchEnv(3, episode_lengths=[3, 8, 2]), max_steps=40)
+    assert any("not stored" in message for message in buffer_warnings)
     buffer = sold.replay_buffer
     assert [marker for marker, _ in _stored_episodes(buffer)] == [
         {50}
@@ -709,9 +818,9 @@ def test_fit_skips_short_episodes_of_some_environments(tmp_path):
     assert any("train/dynamics_loss" in record for record in read_metrics(logger.log_dir))
 
 
-def test_fit_with_every_environments_episodes_too_short_stores_and_learns_nothing(tmp_path):
-    with pytest.warns(UserWarning, match="not stored"):
-        sold, logger = _fit(tmp_path, env=fakes.FakeBatchEnv(2, episode_lengths=[2, 3]), max_steps=30)
+def test_fit_with_every_environments_episodes_too_short_stores_and_learns_nothing(tmp_path, buffer_warnings):
+    sold, logger = _fit(tmp_path, env=fakes.FakeBatchEnv(2, episode_lengths=[2, 3]), max_steps=30)
+    assert any("not stored" in message for message in buffer_warnings)
     assert sold.replay_buffer.num_episodes == 0 and sold.replay_buffer.info.num_skipped_episodes >= 10
     assert sold.num_steps >= 30 and not any("train/dynamics_loss" in record for record in read_metrics(logger.log_dir))
 
@@ -726,9 +835,9 @@ def test_fit_warns_when_waiting_for_the_episodes_to_end_skips_an_evaluation(tmp_
     assert evaluations[:2] == [0, 10]
 
 
-def test_fit_with_episodes_of_one_step(tmp_path):
-    with pytest.warns(UserWarning, match="not stored"):
-        sold, _ = _fit(tmp_path, env=fakes.FakeBatchEnv(2, episode_lengths=[1, 8]), max_steps=20)
+def test_fit_with_episodes_of_one_step(tmp_path, buffer_warnings):
+    sold, _ = _fit(tmp_path, env=fakes.FakeBatchEnv(2, episode_lengths=[1, 8]), max_steps=20)
+    assert any("not stored" in message for message in buffer_warnings)
     assert all(marker == {50} for marker, _ in _stored_episodes(sold.replay_buffer))
     assert sold.replay_buffer.num_episodes >= 1 and sold.replay_buffer.info.num_skipped_episodes >= 8
 

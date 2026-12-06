@@ -472,12 +472,18 @@ class SOLDModule(OnlineModule):
         return rl.returns.lambda_returns(rewards, values, self.discount_factor, self.return_lambda)
 
     def select_action(
-        self, observation: torch.Tensor, is_first: bool | torch.Tensor = False, mode: str = "train"
+        self,
+        observation: torch.Tensor,
+        is_first: bool | torch.Tensor = False,
+        mode: str = "train",
+        instruction: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """is_first: whether each environment's observation is the first of its episode, a bool for all of them or a
         (num_envs,) bool tensor: each environment's episode can start on its own step."""
         if mode not in ("train", "eval", "random"):
             raise ValueError(f"Invalid mode: {mode}")
+        if instruction is not None:
+            raise ValueError("The environment gives instructions, but the model was built without language.")
         observation = observation / 255.0  # (num_envs, 3, height, width)
         num_envs = observation.shape[0]
         is_first = torch.as_tensor(is_first, dtype=torch.bool).cpu()
