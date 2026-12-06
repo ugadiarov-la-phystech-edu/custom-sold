@@ -62,7 +62,8 @@ def test_pixels_renders_multi_object_fetch_at_target_size():
 
         @property
         def unwrapped(self):
-            concrete = type("ConcreteMof", (MultiObjectFetchEnv,), {"success": lambda self: False})
+            abstract = {name: lambda self: None for name in MultiObjectFetchEnv.__abstractmethods__}
+            concrete = type("ConcreteMof", (MultiObjectFetchEnv,), abstract)
             return concrete.__new__(concrete)
 
         def render(self, mode="rgb_array", size=None):
