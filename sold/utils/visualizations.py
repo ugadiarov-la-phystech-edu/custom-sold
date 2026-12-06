@@ -142,21 +142,27 @@ def draw_reward(observation, reward, color=(255, 255, 255)):
 
 
 @torch.no_grad()
-def get_attention_weights(model: nn.Module, slots: torch.Tensor) -> torch.Tensor:
+def get_attention_weights(
+    model: nn.Module, slots: torch.Tensor, instruction: torch.Tensor | None = None
+) -> torch.Tensor:
     """Attention of the predictor's output token at the last time step on each slot, by attention rollout.
+
+    The rollout follows the transformer layers only: with language, the slots also reach the output tokens through the
+    grounding (its word-to-slot attention is not included).
 
     Inspired by https://github.com/jeonsworld/ViT-pytorch/blob/main/visualize_attention_map.ipynb
 
     Args:
         model (nn.Module): A predictor with a slot_aggregation_transformer (see modeling.sold.prediction).
         slots (torch.Tensor): Slot history of shape (1, sequence_length, num_slots, slot_dim).
+        instruction (torch.Tensor | None): The static instruction's ids (1, max_length), for a predictor with language.
 
     Returns:
         torch.Tensor: Weights of shape (sequence_length, num_slots), scaled to a maximum of 1.
     """
     batch_size, sequence_length, num_slots, slot_dim = slots.size()
     _, layer_weights = model.slot_aggregation_transformer.forward_with_attention(
-        slots.detach(), start=sequence_length - 1
+        slots.detach(), start=sequence_length - 1, **model.encode(instruction)
     )
     att_mat = torch.stack(layer_weights)
 
