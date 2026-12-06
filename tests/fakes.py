@@ -58,15 +58,53 @@ class FakePixelEnv(gym.Env):
         self.closed = True
 
 
-if "FakePixel-v0" not in gym.envs.registry.env_specs:
-    gym.register(id="FakePixel-v0", entry_point="tests.fakes:FakePixelEnv")
+# Instructions of FakeInstructionEnv with their goal's x position, and their (made-up) T5 ids.
+FAKE_INSTRUCTIONS = {"go left": -0.5, "go to the right": 0.5}
+FAKE_TOKEN_CACHE = {"go left": np.array([352, 646]), "go to the right": np.array([352, 12, 8, 269]), "<pad>": 0}
 
 
-def make_fake_env(image_size=(16, 16), max_episode_steps: int = 8, action_repeat: int = 1, seed=None, **env_kwargs):
-    """The real SOLD wrapper stack (suite 'gym') around FakePixelEnv."""
+class FakeInstructionEnv(FakePixelEnv):
+    """FakePixelEnv whose episodes alternate between FAKE_INSTRUCTIONS (starting at the seed's), rewarding closeness to
+    the instruction's goal, like multi_object_fetch's Multicolor tasks (instruction set at every reset)."""
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.num_resets = 0
+        self.instruction = "go left"
+
+    def reset(self):
+        names = list(FAKE_INSTRUCTIONS)
+        self.instruction = names[((self.seed_value or 0) + self.num_resets) % len(names)]
+        self.num_resets += 1
+        return super().reset()
+
+    def step(self, action):
+        obs, _, done, info = super().step(action)
+        reward = float(1.0 - abs(self.position[0] - FAKE_INSTRUCTIONS[self.instruction]))
+        return obs, reward, done, info
+
+
+for env_id, entry_point in [("FakePixel-v0", "FakePixelEnv"), ("FakeInstruction-v0", "FakeInstructionEnv")]:
+    if env_id not in gym.envs.registry.env_specs:
+        gym.register(id=env_id, entry_point=f"tests.fakes:{entry_point}")
+
+
+def make_fake_env(
+    image_size=(16, 16),
+    max_episode_steps: int = 8,
+    action_repeat: int = 1,
+    seed=None,
+    instruction=None,
+    **env_kwargs,
+):
+    """The real SOLD wrapper stack (suite 'gym') around FakePixelEnv, or FakeInstructionEnv with instruction (the
+    StaticInstruction arguments; FAKE_TOKEN_CACHE unless given)."""
     from sold.envs import make_env
 
-    env = make_env("gym", "FakePixel-v0", tuple(image_size), max_episode_steps, action_repeat, seed)
+    name = "FakePixel-v0"
+    if instruction is not None:
+        name, instruction = "FakeInstruction-v0", {"token_cache": FAKE_TOKEN_CACHE, **instruction}
+    env = make_env("gym", name, tuple(image_size), max_episode_steps, action_repeat, seed, instruction)
     for key, value in env_kwargs.items():
         setattr(env.unwrapped, key, value)
     return env
