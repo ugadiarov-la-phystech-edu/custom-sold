@@ -239,6 +239,25 @@ def test_fit_evaluates_and_checkpoints(fitted):
     assert {"eval_episode_0-step=0.mp4", "eval_episode_1-step=0.mp4", "train_episode_2-step=24.mp4"} <= set(videos)
 
 
+def test_fit_stores_no_episode_shorter_than_its_sequences(tmp_path):
+    """3-step episodes have 4 observations, fewer than sequence_length=5 (num_context 2 + imagination_horizon 3)."""
+    with pytest.warns(UserWarning, match="not stored, and no episode is stored yet"):
+        sold, logger = _fit(tmp_path, env=fakes.make_fake_env(episode_length=3), max_steps=20)  # They end on their own.
+    assert sold.sequence_length == 5 and sold.num_steps == 20 and sold.num_episodes == 6  # The 7th is unfinished.
+    assert sold.replay_buffer.num_episodes == 0 and sold.replay_buffer.info.num_skipped_episodes == 6
+    records = read_metrics(logger.log_dir)
+    assert not any("train/dynamics_loss" in record for record in records)  # Nothing to sample, no updates.
+    assert [r["train/skipped_episodes"] for r in records if "train/skipped_episodes" in r][-1] == 6
+    returns = [r["train/episode_return"] for r in records if "train/episode_return" in r]
+    assert len(returns) == 6 and all(np.isfinite(returns))  # Skipped episodes still report their returns.
+
+
+def test_fit_stores_episodes_of_exactly_sequence_length(tmp_path):
+    sold, logger = _fit(tmp_path, env=fakes.make_fake_env(episode_length=4), max_steps=20)
+    assert set(sold.replay_buffer.episode_lengths) == {5} and sold.replay_buffer.info.num_skipped_episodes == 0
+    assert any("train/dynamics_loss" in record for record in read_metrics(logger.log_dir))
+
+
 def test_fit_keeps_only_the_last_checkpoint_when_asked(tmp_path):
     sold, logger = _fit(tmp_path, save_replay_buffer=False, keep_last_checkpoint_only=True)
     checkpoints_dir = Path(logger.log_dir) / "checkpoints"
@@ -582,6 +601,15 @@ def test_restore_skips_an_empty_saved_buffer(tiny_sold, tmp_path):
     tiny_sold.replay_buffer = RingBufferDataset(20, 2, 3, save_path=str(tmp_path / "run"))
     tiny_sold.restore(_buffer_checkpoint(tiny_sold, saved))
     assert tiny_sold.replay_buffer.is_empty and tiny_sold.replay_buffer.fields is None
+
+
+def test_restore_keeps_the_skipped_episodes_of_a_buffer_with_none_stored(tiny_sold, tmp_path):
+    saved = _saved_buffer(tmp_path, num_episodes=0)
+    saved.info.num_skipped_episodes = 6
+    saved.save_bookkeeping()
+    tiny_sold.replay_buffer = RingBufferDataset(20, 2, 3, save_path=str(tmp_path / "run"))
+    tiny_sold.restore(_buffer_checkpoint(tiny_sold, saved))
+    assert tiny_sold.replay_buffer.is_empty and tiny_sold.replay_buffer.info.num_skipped_episodes == 6
 
 
 # BUGS_AND_PITFALLS.md #4 (fixed).

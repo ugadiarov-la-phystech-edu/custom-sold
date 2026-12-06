@@ -4,7 +4,7 @@ import logging
 import numpy as np
 import os
 import shutil
-from sold.data.info import EpisodeDatasetInfo, EpisodeDatasetInfoMixin, Fields
+from sold.data.info import EpisodeDatasetInfo, EpisodeDatasetInfoMixin, Fields, episode_return
 import torch
 from tqdm import tqdm
 from typing import Any
@@ -21,12 +21,16 @@ class EpisodeDataset(EpisodeDatasetInfoMixin, ABC):
         batch_size: int,
         sequence_length: int = 1,
         info: EpisodeDatasetInfo | None = None,
+        min_episode_length: int = 0,
     ) -> None:
+        """min_episode_length: finished episodes with fewer steps are not stored (counted in
+        info.num_skipped_episodes), e.g. sequence_length for a replay buffer that could never sample them."""
         info = info or EpisodeDatasetInfo()
         EpisodeDatasetInfoMixin.__init__(self, info=info)
         self.capacity = int(capacity)
         self.batch_size = int(batch_size)
         self.sequence_length = int(sequence_length)
+        self.min_episode_length = int(min_episode_length)
         self.current_episodes: defaultdict[int, defaultdict[str, list]] = defaultdict(lambda: defaultdict(list))
 
         if self.info.fields:
@@ -51,7 +55,8 @@ class EpisodeDataset(EpisodeDatasetInfoMixin, ABC):
         return self.current_episodes[0]
 
     def add_step(self, step_data: dict[str, Any], done: bool = False, stream: int = 0) -> None:
-        """Add a step to the unfinished episode of a stream; with done, store that episode.
+        """Add a step to the unfinished episode of a stream; with done, store that episode (unless it is shorter than
+        min_episode_length) and set last_episode_return to its return (the rewards after its first step).
 
         Args:
             step_data (dict): The step's data.
@@ -66,7 +71,18 @@ class EpisodeDataset(EpisodeDatasetInfoMixin, ABC):
                 self.current_episodes[stream][key].append(torch.tensor(value))
 
         if done:
-            self.add_episode(self.current_episodes.pop(stream))
+            episode = self.current_episodes.pop(stream)
+            if len(next(iter(episode.values()))) >= self.min_episode_length:
+                self.add_episode(episode)
+                return
+            self.last_episode_return = episode_return(episode)
+            self.info.num_skipped_episodes += 1
+            if self.num_episodes == 0:  # Shown once (the message does not change): nothing can be sampled yet.
+                warnings.warn(
+                    f"Episodes shorter than min_episode_length={self.min_episode_length} steps are not stored, and "
+                    "no episode is stored yet.",
+                    stacklevel=2,
+                )
 
     def add_episode(self, episode: dict[str, list]) -> None:
         # If dataset fields are not defined, initialize them from the first episode.
@@ -123,9 +139,10 @@ class RingBufferDataset(EpisodeDataset):
         sequence_length: int = 1,
         info: EpisodeDatasetInfo | None = None,
         save_path: str | None = None,
+        min_episode_length: int = 0,
     ) -> None:
         self.save_path = save_path  # Needed by _initialize_from_fields, which the parent may call.
-        super().__init__(capacity, batch_size, sequence_length, info)
+        super().__init__(capacity, batch_size, sequence_length, info, min_episode_length)
 
         # Indices used to keep track of episodes stored in contiguous memory.
         self.episode_boundaries = deque()

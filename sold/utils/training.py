@@ -223,8 +223,12 @@ class OnlineModule(nn.Module, ABC):
         self.fused_optimizers = self.device.type == "cuda" if fused_optimizers is None else fused_optimizers
         self.train()
         self.logger = logger
-        self.replay_buffer = RingBufferDataset(
-            self.buffer_capacity, self.batch_size, self.sequence_length, save_path=logger.log_dir + "/replay_buffer"
+        self.replay_buffer = RingBufferDataset(  # Episodes too short for one sequence are not stored.
+            self.buffer_capacity,
+            self.batch_size,
+            self.sequence_length,
+            save_path=logger.log_dir + "/replay_buffer",
+            min_episode_length=self.sequence_length,
         )
         self.optimizers = self.configure_optimizers()
         self.num_updates_this_run = 0
@@ -278,6 +282,7 @@ class OnlineModule(nn.Module, ABC):
 
             # Reset the environments and store the initial observations.
             self.log("train/buffer_size", self.replay_buffer.num_timesteps)
+            self.log("train/skipped_episodes", self.replay_buffer.info.num_skipped_episodes)
             if self.finished_returns:
                 self.log("train/episode_return", torch.stack(self.finished_returns).mean())
                 self.finished_returns = []
@@ -527,7 +532,8 @@ class OnlineModule(nn.Module, ABC):
                 f"but this run's buffer_capacity is {self.replay_buffer.capacity}."
             )
         info = bookkeeping["info"]
-        if info.is_empty:  # E.g. the checkpoint from before the first episode ended.
+        if info.is_empty:  # E.g. the checkpoint from before the first stored episode, which may have skipped some.
+            self.replay_buffer.info.num_skipped_episodes = info.num_skipped_episodes
             return
         if info.fields is None:
             raise ValueError("Cannot load replay buffer without fields.")

@@ -297,6 +297,103 @@ def test_ring_buffer_accepts_predefined_fields(tmp_path):
     assert buffer.ring_buffer["obs"].shape == (5, 3, 2, 2)
 
 
+# ------------------------------------------------------------------ episodes too short to sample
+SKIPPED_WARNING = "ignore:Episodes shorter than min_episode_length"  # Tested in test_ring_buffer_warns_while_...
+
+
+@pytest.fixture
+def skipping_buffer(tmp_path):
+    """Keeps only episodes of at least sequence_length=3 steps."""
+    return RingBufferDataset(10, 4, 3, save_path=str(tmp_path / "rb"), min_episode_length=3)
+
+
+@pytest.mark.filterwarnings(SKIPPED_WARNING)
+@pytest.mark.parametrize("length", [1, 2])
+def test_ring_buffer_skips_episodes_shorter_than_min_episode_length(skipping_buffer, length):
+    add_episode(skipping_buffer, make_episode(length, start=5))
+    assert skipping_buffer.num_episodes == 0 and skipping_buffer.num_timesteps == 0 and skipping_buffer.fields is None
+    assert skipping_buffer.info.num_skipped_episodes == 1 and not skipping_buffer.current_episodes
+    assert skipping_buffer.tail == 0 and not skipping_buffer.episode_boundaries
+
+
+@pytest.mark.filterwarnings(SKIPPED_WARNING)
+def test_ring_buffer_returns_of_skipped_episodes(skipping_buffer):
+    add_episode(skipping_buffer, make_episode(2, start=5))
+    assert skipping_buffer.last_episode_return.item() == 6  # Rewards after the first step: 6.
+    add_episode(skipping_buffer, make_episode(1))
+    assert torch.equal(skipping_buffer.last_episode_return, torch.tensor(0.0))  # No reward after the first step.
+
+
+def test_ring_buffer_return_of_a_stored_one_step_episode_is_a_tensor(buffer):
+    add_episode(buffer, make_episode(1))
+    assert torch.equal(buffer.last_episode_return, torch.tensor(0.0))
+
+
+def test_ring_buffer_add_episode_sets_the_last_return(buffer):
+    buffer.add_episode(make_episode(3, start=1))  # Directly, as scripts/drift_test.py does.
+    assert buffer.last_episode_return.item() == 2 + 3
+
+
+def test_ring_buffer_warns_while_skipped_episodes_leave_it_empty(skipping_buffer, recwarn):
+    with pytest.warns(UserWarning, match="shorter than min_episode_length=3 steps are not stored"):
+        add_episode(skipping_buffer, make_episode(2))
+    add_episode(skipping_buffer, make_episode(3))
+    add_episode(skipping_buffer, make_episode(2))  # Skipped, but the buffer can sample now.
+    assert not [w for w in recwarn if "min_episode_length" in str(w.message)]
+
+
+@pytest.mark.parametrize("length", [3, 4])
+def test_ring_buffer_keeps_episodes_of_min_episode_length_or_more(skipping_buffer, length):
+    add_episode(skipping_buffer, make_episode(length))
+    assert skipping_buffer.episode_lengths == [length] and skipping_buffer.info.num_skipped_episodes == 0
+    starts = set(skipping_buffer.sample(torch.Generator().manual_seed(0))["obs"][:, 0, 0, 0, 0].tolist())
+    assert starts <= set(range(length - 2)) and not skipping_buffer.is_empty
+
+
+def test_ring_buffer_with_exactly_min_episode_length_samples_the_whole_episode(tmp_path):
+    buffer = RingBufferDataset(10, 16, 3, save_path=str(tmp_path), min_episode_length=3)
+    add_episode(buffer, make_episode(3, start=7))
+    assert buffer.sample()["obs"][:, :, 0, 0, 0].unique(dim=0).tolist() == [[7, 8, 9]]
+
+
+@pytest.mark.filterwarnings(SKIPPED_WARNING)
+def test_ring_buffer_skips_short_episodes_of_one_stream_and_keeps_the_others(skipping_buffer):
+    lengths = {0: 2, 1: 4, 2: 1}  # Interleaved episodes of three environments.
+    for t in range(4):
+        for stream, length in lengths.items():
+            if t < length:
+                step = {"obs": torch.full((3, 2, 2), 10 * stream + t, dtype=torch.uint8), "reward": float(t)}
+                skipping_buffer.add_step(step, done=t == length - 1, stream=stream)
+    assert skipping_buffer.episode_lengths == [4] and skipping_buffer.info.num_skipped_episodes == 2
+    assert skipping_buffer.ring_buffer["obs"][:4, 0, 0, 0].tolist() == [10, 11, 12, 13]
+    assert not skipping_buffer.current_episodes
+
+
+def test_ring_buffer_keeps_every_episode_by_default(buffer):
+    add_episode(buffer, make_episode(1))
+    add_episode(buffer, make_episode(2))
+    assert buffer.episode_lengths == [1, 2] and buffer.info.num_skipped_episodes == 0
+
+
+@pytest.mark.filterwarnings(SKIPPED_WARNING)
+def test_ring_buffer_skipped_episodes_survive_bookkeeping(skipping_buffer, tmp_path):
+    add_episode(skipping_buffer, make_episode(2))
+    add_episode(skipping_buffer, make_episode(4))
+    skipping_buffer.save_bookkeeping()
+    skipping_buffer.ring_buffer["obs"].flush()
+    restored = RingBufferDataset(10, 4, 3, save_path=str(tmp_path / "copy"), min_episode_length=3)
+    restored.load_from_disk_storage(tmp_path / "rb")
+    assert restored.info.num_skipped_episodes == 1 and restored.episode_lengths == [4]
+
+
+def test_bookkeeping_saved_before_skipped_episodes_were_counted_loads(tmp_path):
+    info = EpisodeDatasetInfo(num_episodes=2)
+    del info.__dict__["num_skipped_episodes"]  # As an older EpisodeDatasetInfo pickled it.
+    torch.save({"info": info}, tmp_path / "bookkeeping.pt")
+    loaded = torch.load(tmp_path / "bookkeeping.pt", weights_only=False)["info"]
+    assert "num_skipped_episodes" not in vars(loaded) and loaded.num_skipped_episodes == 0 and loaded.num_episodes == 2
+
+
 # ---------------------------------------------------------------------------- image datasets
 @pytest.mark.parametrize("save_format, expected_class", [("png", PNGDataset), ("npz", NPZDataset)])
 def test_load_image_dataset_detects_format(tmp_path, save_format, expected_class):

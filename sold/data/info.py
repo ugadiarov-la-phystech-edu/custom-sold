@@ -120,10 +120,18 @@ class EpisodeDatasetInfo:
     num_timesteps: int = 0
     episode_lengths: list[int] = field(default_factory=list)
     is_full: bool = False
+    # Finished episodes not stored for being shorter than the dataset's min_episode_length. A class attribute too, so
+    # bookkeeping pickled before it existed reads 0.
+    num_skipped_episodes: int = 0
 
     @property
     def is_empty(self) -> bool:
         return self.num_episodes == 0
+
+
+def episode_return(episode: dict[str, list]) -> torch.Tensor:
+    """The sum of an episode's rewards after its first step (whose reward is NaN), 0 for an episode of one step."""
+    return sum(episode["reward"][1:], torch.tensor(0.0))  # Summed in order, as before.
 
 
 class EpisodeDatasetInfoMixin:
@@ -135,7 +143,7 @@ class EpisodeDatasetInfoMixin:
         self.info.num_episodes += 1
         self.info.num_timesteps += len(next(iter(episode.values())))
         self.info.episode_lengths.append(len(next(iter(episode.values()))))
-        self.last_episode_return = sum(episode["reward"][1:])
+        self.last_episode_return = episode_return(episode)
 
     def _update_stats_on_remove(self) -> None:
         self.info.num_episodes -= 1
