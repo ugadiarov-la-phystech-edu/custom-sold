@@ -515,10 +515,10 @@ def test_restore_starts_missing_optimizers_fresh_with_a_warning(tiny_sold):
     for optimizer in tiny_sold.optimizers:
         for group in optimizer.param_groups:
             group["lr"] = 0.25
-    assert tiny_sold.num_updates_since_restore is None
+    tiny_sold.num_updates_this_run = 5
     with pytest.warns(UserWarning, match="3 optimizer states for 4 optimizers: the last 1 start fresh"):
         tiny_sold.restore(_resume_checkpoint(tiny_sold, optimizer_states=states))
-    assert tiny_sold.num_updates_since_restore == 0
+    assert tiny_sold.num_updates_this_run == 0  # Warmups start again.
     # The run's learning rate wins over the checkpoint's; a fresh optimizer has no state.
     assert all(group["lr"] == 0.25 for optimizer in tiny_sold.optimizers for group in optimizer.param_groups)
     assert tiny_sold.optimizers[-1].state_dict()["state"] == {}

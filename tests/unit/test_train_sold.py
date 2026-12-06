@@ -77,7 +77,7 @@ def test_imagine_ahead_with_batch_size_one(tiny_sold):
 def test_optimizer_settings_are_grouped_per_model(tiny_sold):
     assert tiny_sold.optimizer_settings["dynamics"] == OptimizerSettings(learning_rate=1e-3, grad_clip=3.0)
     assert tiny_sold.optimizer_settings["autoencoder"].grad_clip == 0.05
-    critic = {"learning_rate": 1e-3, "grad_clip": 10.0, "warmup_updates": 0}
+    critic = {"learning_rate": 1e-3, "grad_clip": 10.0, "warmup_updates": 0, "warmup": False}
     assert tiny_sold.hparams["optimization"]["critic"] == critic
 
 
@@ -91,9 +91,14 @@ def test_flat_optimizer_settings_of_old_checkpoints_are_grouped():
     sold = SOLDModule(optimization=None, **kwargs, **flat)
     assert sold.optimizer_settings["reward"] == OptimizerSettings(learning_rate=1e-3, grad_clip=10.0)
     assert "dynamics_learning_rate" not in sold.hparams  # Checkpoints store the grouped settings.
-    assert sold.hparams["optimization"]["dynamics"] == {"learning_rate": 1e-3, "grad_clip": 3.0, "warmup_updates": 0}
-    sold = SOLDModule(optimization=None, **kwargs, **flat, autoencoder_warmup_updates=7)
-    assert sold.optimizer_settings["autoencoder"].warmup_updates == 7
+    assert sold.hparams["optimization"]["dynamics"] == {
+        "learning_rate": 1e-3,
+        "grad_clip": 3.0,
+        "warmup_updates": 0,
+        "warmup": False,
+    }
+    sold = SOLDModule(optimization=None, **kwargs, **flat, autoencoder_warmup_updates=7, autoencoder_warmup=True)
+    assert sold.optimizer_settings["autoencoder"].warmup_updates == 7 and sold.optimizer_settings["autoencoder"].warmup
 
 
 def test_optimization_settings_reject_unknown_arguments_and_settings():
@@ -343,9 +348,9 @@ def test_actions_are_clamped_per_dimension():
     assert actions[:, 1].abs().max() <= 0.1 + 1e-6
 
 
-def _warmup_sold(warmup_updates, **overrides):
+def _warmup_sold(warmup_updates, warmup=True, **overrides):
     optimization = tiny_sold_kwargs(fakes.make_fake_env())["optimization"]
-    optimization["autoencoder"] = {**optimization["autoencoder"], "warmup_updates": warmup_updates}
+    optimization["autoencoder"] = {**optimization["autoencoder"], "warmup_updates": warmup_updates, "warmup": warmup}
     sold = make_tiny_sold(finetune_autoencoder=True, optimization=optimization, **overrides)
     sold.optimizers = sold.configure_optimizers()
     return sold
@@ -358,22 +363,33 @@ def _autoencoder_update(sold):
     return autoencoder_optimizer.param_groups[0]["lr"]
 
 
-def test_warmup_raises_the_learning_rate_linearly_after_a_resume():
+def test_warmup_raises_the_learning_rate_linearly():
     sold = _warmup_sold(warmup_updates=4)
-    sold.num_updates_since_restore = 0
     rates = []
     for update in range(6):
-        sold.num_updates_since_restore = update
+        sold.num_updates_this_run = update
         rates.append(_autoencoder_update(sold))
     assert rates == pytest.approx([0.25e-3, 0.5e-3, 0.75e-3, 1e-3, 1e-3, 1e-3])
     assert sold.learning_rates == {"autoencoder": 1e-3}
 
 
-def test_no_warmup_without_a_resume_or_warmup_updates():
-    assert _autoencoder_update(_warmup_sold(warmup_updates=4)) == 1e-3  # num_updates_since_restore is None.
-    sold = _warmup_sold(warmup_updates=0)
-    sold.num_updates_since_restore = 0
+def test_no_warmup_unless_switched_on():
+    sold = _warmup_sold(warmup_updates=300, warmup=False)
     assert _autoencoder_update(sold) == 1e-3 and sold.learning_rates == {}
+
+
+@pytest.mark.parametrize("warmup_updates", [0, -1])
+def test_warmup_needs_a_positive_number_of_updates(warmup_updates):
+    with pytest.raises(ValueError, match="warmup_updates"):
+        OptimizerSettings(learning_rate=1e-3, grad_clip=1.0, warmup_updates=warmup_updates, warmup=warmup_updates == 0)
+
+
+def test_fresh_training_warms_up_and_logs_the_learning_rate(tmp_path):
+    sold = _warmup_sold(warmup_updates=10**6, max_steps=20)
+    records = read_metrics(fit_sold(sold, tmp_path).log_dir)
+    rates = [record["learning_rate/autoencoder"] for record in records if "learning_rate/autoencoder" in record]
+    assert rates and all(0 < rate < 1e-6 for rate in rates) and rates == sorted(rates)
+    assert sold.num_updates_this_run > 0
 
 
 def test_resumed_training_warms_up_and_logs_the_learning_rate(tmp_path):

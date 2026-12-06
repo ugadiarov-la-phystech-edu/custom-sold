@@ -162,7 +162,7 @@ class OnlineModule(nn.Module, ABC):
         self.finished_returns: list[torch.Tensor] = []  # Returns of the episodes finished since the last reset.
         # Set up by fit().
         self.optimizers: list[Optimizer] = []
-        self.num_updates_since_restore: int | None = None  # Counts gradient updates after resuming (None: fresh run).
+        self.num_updates_this_run = 0  # Gradient updates since this fit started or resumed (for warmups).
         self.learning_rates: dict[str, float] = {}  # Learning rates subclasses report (e.g. during a warmup).
         self.fused_optimizers = False  # Fused Adam kernels (configure_optimizers reads it).
         self.cudagraphs = False  # Compiled stages replay CUDA graphs.
@@ -227,6 +227,7 @@ class OnlineModule(nn.Module, ABC):
             self.buffer_capacity, self.batch_size, self.sequence_length, save_path=logger.log_dir + "/replay_buffer"
         )
         self.optimizers = self.configure_optimizers()
+        self.num_updates_this_run = 0
         if checkpoint is not None:
             saved = torch.load(checkpoint, map_location=self.device, weights_only=False)
             if replay_buffer is not None:
@@ -310,8 +311,7 @@ class OnlineModule(nn.Module, ABC):
             with self.timings.measure("learn/training_step"):
                 batch = {key: value.to(device) for key, value in batch.items()}
                 outputs = self.training_step(batch, visualize=visualize and index == 0)
-            if self.num_updates_since_restore is not None:
-                self.num_updates_since_restore += 1
+            self.num_updates_this_run += 1
         if outputs is not None:
             self.log_round(outputs)
 
@@ -498,7 +498,7 @@ class OnlineModule(nn.Module, ABC):
             ]
             optimizer.load_state_dict({**state, "param_groups": groups})
         self.load_counters(checkpoint)
-        self.num_updates_since_restore = 0
+        self.num_updates_this_run = 0
 
         if "replay_buffer_path" in checkpoint:
             self.restore_replay_buffer(checkpoint)

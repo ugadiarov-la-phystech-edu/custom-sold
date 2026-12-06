@@ -97,6 +97,10 @@ files (about 15 GB) next to each checkpoint, for runs whose log directory may be
 point to their buffer: rebuild its `bookkeeping.pt` with `scripts/rebuild_replay_buffer_bookkeeping.py` and pass the
 directory as `replay_buffer=DIR`.
 
+`model.optimization.autoencoder.warmup=True` raises SAVi's learning rate linearly from 0 over the first 300 updates
+(`warmup_updates`) of a run with `model.finetune_autoencoder=True`, fresh or resumed; it is off by default. The other
+models have the same switch, with `warmup_updates` 0, so turning it on for them needs `warmup_updates` too.
+
 By default 8 environments are stepped in parallel, each in its own process, with batched action selection;
 `num_envs=1` steps a single environment in the main process:
 ```bash

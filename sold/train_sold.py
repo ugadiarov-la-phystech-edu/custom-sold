@@ -26,13 +26,18 @@ from typing import Any
 class OptimizerSettings:
     """Adam learning rate and gradient-norm clip of one model.
 
-    warmup_updates > 0 raises the learning rate linearly from 0 over that many gradient updates after resuming from a
-    checkpoint (e.g. for an optimizer whose state the checkpoint lacks).
+    warmup raises the learning rate linearly from 0 over the first warmup_updates gradient updates of every fit, in a
+    fresh run as well as after resuming from a checkpoint (e.g. for an optimizer whose state the checkpoint lacks).
     """
 
     learning_rate: float
     grad_clip: float
     warmup_updates: int = 0
+    warmup: bool = False
+
+    def __post_init__(self) -> None:
+        if self.warmup_updates < 0 or (self.warmup and self.warmup_updates == 0):
+            raise ValueError(f"warmup_updates must be positive with warmup, and not negative: {self.warmup_updates}.")
 
 
 OPTIMIZED_MODELS = ("dynamics", "reward", "actor", "critic", "autoencoder")
@@ -41,7 +46,7 @@ OPTIMIZED_MODELS = ("dynamics", "reward", "actor", "critic", "autoencoder")
 def optimization_settings(
     optimization: Mapping[str, Mapping[str, float]] | None, legacy_hparams: dict[str, Any]
 ) -> dict[str, dict[str, float]]:
-    """The {learning_rate, grad_clip, warmup_updates} settings of each model in OPTIMIZED_MODELS.
+    """The {learning_rate, grad_clip, warmup_updates, warmup} settings of each model in OPTIMIZED_MODELS.
 
     Old checkpoints store them as flat <model>_learning_rate and <model>_grad_clip hyperparameters, which are moved
     from legacy_hparams into the result (explicit optimization settings win).
@@ -300,11 +305,11 @@ class SOLDModule(OnlineModule):
             optimizer.step()
 
     def _warm_up(self, model_name: str, optimizer) -> None:
-        """Scale the learning rate during the model's warmup after a resume (see OptimizerSettings)."""
+        """Scale the learning rate during the model's warmup at the start of a run (see OptimizerSettings)."""
         settings = self.optimizer_settings[model_name]
-        if settings.warmup_updates == 0 or self.num_updates_since_restore is None:
+        if not settings.warmup:
             return
-        scale = min(1.0, (self.num_updates_since_restore + 1) / settings.warmup_updates)
+        scale = min(1.0, (self.num_updates_this_run + 1) / settings.warmup_updates)
         self.learning_rates[model_name] = settings.learning_rate * scale
         for group in optimizer.param_groups:
             group["lr"] = self.learning_rates[model_name]

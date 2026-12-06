@@ -244,6 +244,14 @@ def test_train_sold_compiles_with_cuda_graphs_by_default():
     assert cfg.compile.mode == "reduce-overhead" and cfg.compile.stages is None
 
 
+def test_train_sold_has_savi_warmup_off_by_default():
+    with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
+        autoencoder = compose("train_sold").model.optimization.autoencoder
+        switched_on = compose("train_sold", overrides=["model.optimization.autoencoder.warmup=True"])
+    assert not autoencoder.warmup and autoencoder.warmup_updates == 300
+    assert switched_on.model.optimization.autoencoder.warmup
+
+
 def test_train_sold_trains_8_environments_in_bfloat16_by_default():
     from sold.train_sold import SOLDModule
 
