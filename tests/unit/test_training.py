@@ -93,7 +93,7 @@ def _runner(timings=None, **env_kwargs):
     calls = []
 
     def policy(obs, is_first, mode):
-        calls.append((is_first, mode))
+        calls.append((is_first.tolist(), mode))
         return torch.full((obs.shape[0], 2), 0.5)
 
     return EpisodeRunner(env, policy, timings), calls
@@ -105,32 +105,32 @@ def test_episode_runner_times_collection_and_evaluation_separately():
     runner.reset()
     runner.step("train")
     assert set(timings.summary()) == {"collect/env_reset", "collect/action_selection", "collect/env_step"}
-    runner.done = True
+    runner.done[:] = True
     runner.play_episode()
     assert set(timings.summary()) == {"eval/env_reset", "eval/action_selection", "eval/env_step"}
 
 
 def test_episode_runner_steps_and_marks_the_first_step():
     runner, calls = _runner()
-    assert runner.done and runner.obs is None
+    assert runner.all_done and runner.obs is None
     first = runner.reset()
-    assert torch.equal(first, runner.obs) and not runner.done
+    assert torch.equal(first, runner.obs) and not runner.done.any()
     assert first.shape == (1, 3, 16, 16)
     runner.step("random")
-    obs, rewards, dones, infos = runner.step("train")
+    indices, obs, rewards, dones, infos = runner.step("train")
     assert torch.equal(runner.action, torch.full((1, 2), 0.5))
-    assert calls == [(True, "random"), (False, "train")]
-    assert torch.equal(obs, runner.obs) and dones == [False] and len(rewards) == len(infos) == 1
+    assert calls == [([True], "random"), ([False], "train")]
+    assert indices == [0] and torch.equal(obs, runner.obs) and dones == [False] and len(rewards) == len(infos) == 1
     runner.reset()
-    assert runner.is_first
+    assert runner.is_first.tolist() == [True]
 
 
 def test_episode_runner_plays_whole_episodes_with_rendering():
     runner, calls = _runner()
     episode = runner.play_episode("eval", render=lambda env: torch.zeros(3, 4, 4))
     assert len(episode["obs"]) == len(episode["rendered"]) == 9 and len(episode["reward"]) == 8
-    assert "success" in episode and runner.done
-    assert calls[0] == (True, "eval") and all(not is_first for is_first, _ in calls[1:])
+    assert "success" in episode and runner.all_done
+    assert calls[0] == ([True], "eval") and all(is_first == [False] for is_first, _ in calls[1:])
     assert "rendered" not in runner.play_episode("train")
 
 
@@ -456,12 +456,118 @@ def test_update_count_keeps_the_updates_per_env_step(tiny_sold):
     assert set(counts) == {2, 3} and sum(counts) == 32 * 25 * 2 // 25 and tiny_sold.update_carry == 0
 
 
-def test_runner_requires_the_episodes_to_end_together():
-    runner = EpisodeRunner(fakes.FakeBatchEnv(2, episode_lengths=[3, 8]), lambda obs, **kwargs: torch.zeros(2, 2))
+def _batch_runner(episode_lengths):
+    """A runner of len(episode_lengths) fake environments; its policy records the is_first it gets."""
+    calls = []
+
+    def policy(obs, is_first, mode):
+        calls.append(is_first.tolist())
+        return torch.zeros(obs.shape[0], 2)
+
+    env = fakes.FakeBatchEnv(len(episode_lengths), episode_lengths=episode_lengths)
+    return EpisodeRunner(env, policy), calls
+
+
+def _steps_of(obs):
+    return [image[2].max().item() // 20 for image in obs]  # FakePixelEnv shows its step in the blue channel.
+
+
+def test_runner_steps_each_environment_until_its_own_episode_ends():
+    runner, calls = _batch_runner([3, 8])
     runner.reset()
-    with pytest.raises(RuntimeError, match="must end together"):
-        for _ in range(3):
-            runner.step("eval")
+    for _ in range(2):
+        assert runner.step("eval")[0] == [0, 1]
+    indices, _, _, dones, _ = runner.step("eval")
+    assert indices == [0, 1] and dones == [True, False] and runner.done.tolist() == [True, False]
+    ended = runner.obs[0].clone()
+    indices, obs, rewards, dones, infos = runner.step("eval")
+    assert indices == [1] and obs.shape == (1, 3, 16, 16) and len(rewards) == len(dones) == len(infos) == 1
+    assert torch.equal(runner.obs[0], ended) and _steps_of(runner.obs) == [3, 4]  # Environment 0 waits.
+    # The policy sees every environment; one without an episode in progress as starting one (its action is dropped).
+    assert calls == [[True, True], [False, False], [False, False], [True, False]]
+    assert not runner.all_done
+
+
+def test_runner_restarts_one_environment_while_the_others_go_on():
+    runner, calls = _batch_runner([1, 8, 8])
+    runner.reset()
+    assert runner.step("eval")[3] == [True, False, False]
+    first = runner.reset([0])
+    assert first.shape == (1, 3, 16, 16) and torch.equal(runner.obs[0], first[0])
+    assert runner.done.tolist() == [False] * 3 and runner.is_first.tolist() == [True, False, False]
+    assert runner.step("eval")[0] == [0, 1, 2] and _steps_of(runner.obs) == [1, 2, 2]
+    assert calls[-1] == [True, False, False] and runner.is_first.tolist() == [False] * 3
+
+
+def test_runner_episodes_ending_together_end_the_batch():
+    runner, _ = _batch_runner([2, 2])
+    runner.reset()
+    runner.step("eval")
+    assert runner.step("eval")[3] == [True, True] and runner.all_done
+    with pytest.raises(RuntimeError, match="No episode in progress"):
+        runner.step("eval")
+
+
+def test_runner_resets_some_environments_before_the_first_whole_reset():
+    runner, _ = _batch_runner([8, 8])
+    runner.reset([1])
+    assert runner.obs.shape == (2, 3, 16, 16) and not runner.obs[0].any()
+    assert runner.done.tolist() == [True, False] and runner.step("eval")[0] == [1]
+
+
+def test_runner_plays_each_environments_share_of_the_episodes_in_order():
+    """Environment i plays episodes i, i + 3, ...; each restarts as soon as its episode ends."""
+    runner, _ = _batch_runner([2, 5, 3])
+    episodes = runner.play_episodes("eval", 5)
+    markers = [episode["obs"][0][1].max().item() for episode in episodes]
+    assert markers == [0, 50, 100, 0, 50] and [len(episode["obs"]) for episode in episodes] == [3, 6, 4, 3, 6]
+    assert all(len(episode["reward"]) == len(episode["obs"]) - 1 and "success" in episode for episode in episodes)
+    # Each recorded observation is still its own step's (not overwritten by the other environments' later steps).
+    assert all(_steps_of(episode["obs"]) == list(range(len(episode["obs"]))) for episode in episodes)
+    assert runner.all_done
+
+
+def test_runner_plays_rounds_of_every_environment_and_drops_the_extra_episodes():
+    """As rounds of num_envs episodes did when the environments ran in lockstep: the same resets, the same RNG."""
+    runner, _ = _batch_runner([2, 5, 3])
+    resets = []
+    reset = runner.env.reset
+    runner.env.reset = lambda indices=None: resets.append(indices) or reset(indices)
+    episodes = runner.play_episodes("eval", 2)
+    assert [episode["obs"][0][1].max().item() for episode in episodes] == [0, 50] and resets == [None]
+    assert runner.all_done
+
+
+def test_runner_with_equal_episodes_plays_in_lockstep_rounds():
+    runner, calls = _batch_runner([3, 3, 3])
+    resets = []
+    reset = runner.env.reset
+    runner.env.reset = lambda indices=None: resets.append(indices) or reset(indices)
+    assert len(runner.play_episodes("eval", 4)) == 4
+    assert resets == [None, None] and calls == [[True] * 3, [False] * 3, [False] * 3] * 2  # Nobody idles.
+
+
+def test_runner_plays_no_episode():
+    runner, calls = _batch_runner([3, 3])
+    assert runner.play_episodes("eval", 0) == [] and not calls and runner.all_done
+
+
+def test_runner_reads_integer_dones(monkeypatch):
+    runner, _ = _batch_runner([2, 8])
+    step = runner.env.step
+    monkeypatch.setattr(
+        runner.env, "step", lambda *args: (lambda o, r, d, i: (o, r, [int(x) for x in d], i))(*step(*args))
+    )
+    runner.reset()
+    runner.step("eval")
+    runner.step("eval")
+    assert runner.done.tolist() == [True, False] and runner.done.dtype == torch.bool
+
+
+def test_runner_plays_episodes_of_one_step():
+    runner, calls = _batch_runner([1, 1])
+    episodes = runner.play_episodes("eval", 4)
+    assert [len(episode["obs"]) for episode in episodes] == [2] * 4 and calls == [[True, True]] * 2
 
 
 def test_runner_plays_episodes_in_batches_of_environments():

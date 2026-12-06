@@ -1,5 +1,6 @@
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from sold.envs.vector import check_indices
 from sold.utils.profiling import Timings
 import torch
 from typing import Any
@@ -8,77 +9,124 @@ from typing import Any
 class EpisodeRunner:
     """Steps a policy through a batch of environments (sold.envs.vector), one step or whole episodes at a time.
 
-    The policy is called as policy(obs, is_first=..., mode=...) with the observations of all environments and returns
-    their actions. The environments' episodes run in lockstep: they all end at the same step. timings records
-    env_reset, action_selection (with the actions' copy to the CPU) and env_step under the phase "collect" or "eval".
+    Each environment ends its episodes on its own: step steps the environments with an episode in progress (done is
+    False), and reset starts new episodes in some or all of them. The policy is called as policy(obs, is_first=...,
+    mode=...) with the observations of all environments (static shapes) and returns their actions; is_first (num_envs,)
+    marks the first step of each episode, and also every environment without an episode in progress, whose action is
+    dropped. timings records env_reset, action_selection (with the actions' copy to the CPU) and env_step under the
+    phase "collect" or "eval".
     """
 
     def __init__(self, env: Any, policy: Callable[..., torch.Tensor], timings: Timings | None = None) -> None:
         self.env = env
         self.policy = policy
         self.timings = timings or Timings(enabled=False)
-        self.obs: torch.Tensor | None = None
-        self.action: torch.Tensor | None = None  # The last actions taken, (num_envs, action_dim) on the CPU.
-        self.done = True  # No episode in progress.
-        self.is_first = True  # The next step is the first of its episode.
+        num_envs = env.num_envs
+        self.obs: torch.Tensor | None = None  # Each environment's last observation, (num_envs, ...).
+        self.action: torch.Tensor | None = None  # The last actions chosen, (num_envs, action_dim) on the CPU.
+        self.done = torch.ones(num_envs, dtype=torch.bool)  # No episode in progress.
+        self.is_first = torch.ones(num_envs, dtype=torch.bool)  # The next step is the first of its episode.
 
-    def reset(self, phase: str = "collect") -> torch.Tensor:
-        """Start new episodes and return their first observations, (num_envs, ...)."""
+    @property
+    def all_done(self) -> bool:
+        """No environment has an episode in progress."""
+        return bool(self.done.all())
+
+    def reset(self, indices: Sequence[int] | None = None, phase: str = "collect") -> torch.Tensor:
+        """Start new episodes in the environments indices (all if None) and return their first observations,
+        (len(indices), ...)."""
+        num_envs = self.env.num_envs
+        indices = check_indices(indices, num_envs)
+        every = indices == list(range(num_envs))
         with self.timings.measure(f"{phase}/env_reset"):
-            self.obs = self.env.reset()
-        self.done, self.is_first = False, True
-        return self.obs
+            obs = self.env.reset() if every else self.env.reset(indices)
+        if every:
+            self.obs = obs
+        else:
+            if self.obs is None:  # The other environments have no observation yet.
+                self.obs = obs.new_zeros((num_envs, *obs.shape[1:]))
+            self.obs = self._replace_rows(self.obs, indices, obs)
+        self.done[indices], self.is_first[indices] = False, True
+        return obs
 
     def step(
         self, mode: str, phase: str = "collect"
-    ) -> tuple[torch.Tensor, list[float], list[bool], list[dict[str, Any]]]:
-        """Take actions chosen in mode ("train", "eval" or "random"); return the obs, rewards, dones and infos."""
+    ) -> tuple[list[int], torch.Tensor, list[float], list[bool], list[dict[str, Any]]]:
+        """Take actions chosen in mode ("train", "eval" or "random") in the environments with an episode in progress;
+        return their indices and their obs (len(indices), ...), rewards, dones and infos."""
+        indices = (~self.done).nonzero().flatten().tolist()
+        if not indices:
+            raise RuntimeError("No episode in progress: reset the environments first.")
+        assert self.obs is not None  # Set by the reset that started the episodes.
+        every = len(indices) == self.env.num_envs
         with self.timings.measure(f"{phase}/action_selection"):
-            self.action = self.policy(self.obs, is_first=self.is_first, mode=mode).cpu()
+            self.action = self.policy(self.obs, is_first=self.is_first | self.done, mode=mode).cpu()
         with self.timings.measure(f"{phase}/env_step"):
-            self.obs, rewards, dones, infos = self.env.step(self.action)
-        if len(set(dones)) > 1:
-            raise RuntimeError(f"The environments' episodes must end together, got dones {dones}.")
-        self.done, self.is_first = dones[0], False
-        return self.obs, rewards, dones, infos
+            obs, rewards, dones, infos = self.env.step(self.action) if every else self.env.step(self.action, indices)
+        self.obs = obs if every else self._replace_rows(self.obs, indices, obs)
+        self.done[indices], self.is_first[indices] = torch.tensor(dones, dtype=torch.bool), False
+        return indices, obs, rewards, dones, infos
+
+    @staticmethod
+    def _replace_rows(batch: torch.Tensor, indices: list[int], rows: torch.Tensor) -> torch.Tensor:
+        """A copy of batch with rows at indices: out of place, as callers may keep earlier observations (views)."""
+        return batch.index_copy(0, torch.tensor(indices, device=batch.device), rows.to(batch.device))
 
     @torch.no_grad()
     def play_episodes(
         self, mode: str, num_episodes: int, render: Callable[[Any], torch.Tensor] | None = None
     ) -> list[dict[str, Any]]:
-        """Play num_episodes whole episodes, in batches of num_envs, without storing experience.
+        """Play num_episodes whole episodes without storing experience: every environment plays ceil(num_episodes /
+        num_envs) episodes, each starting as soon as its previous one ends, and episode k of environment i is returned
+        as episode i + k * num_envs if that is below num_episodes (the others are dropped). With episodes of equal
+        length, the environments play in lockstep, as rounds of num_envs episodes.
 
         Each episode has the observations, rewards, final "success" (if reported) and, with render (one environment
         only), a frame after every reset and step under "rendered".
         """
-        if not self.done:
+        if not self.all_done:
             raise RuntimeError("Current training episode must have terminated before playing an episode.")
-        if render is not None and self.env.num_envs != 1:
+        num_envs = self.env.num_envs
+        if render is not None and num_envs != 1:
             raise ValueError("Rendering needs a single environment.")
 
-        episodes: list[dict[str, Any]] = []
-        while len(episodes) < num_episodes:
-            batch: list[defaultdict[str, list[Any]]] = [defaultdict(list) for _ in range(self.env.num_envs)]
-            self._record(batch, self.reset(phase="eval"), render)
-            infos: list[dict[str, Any]] = [{} for _ in batch]
-            while not self.done:
-                obs, rewards, _, infos = self.step(mode, phase="eval")
-                for episode, reward in zip(batch, rewards):
-                    episode["reward"].append(reward)
-                self._record(batch, obs, render)
-            for episode, info in zip(batch, infos):
-                if "success" in info:
-                    episode["success"] = info["success"]
-            episodes.extend(batch)
-        return episodes[:num_episodes]
+        if num_episodes == 0:
+            return []
+        rounds = -(-num_episodes // num_envs)  # Every environment plays as many, so that equal lengths stay in step.
+        played = [0] * num_envs
+        current: dict[int, defaultdict[str, list[Any]]] = {}
+        episodes: dict[int, dict[str, Any]] = {}
+
+        def start(indices: list[int]) -> None:
+            for index, obs in zip(indices, self.reset(indices, phase="eval")):
+                current[index] = defaultdict(list)
+                self._record(current[index], obs, render)
+
+        start(list(range(num_envs)))
+        while not self.all_done:
+            indices, obs, rewards, dones, infos = self.step(mode, phase="eval")
+            restart = []
+            for index, env_obs, reward, done, info in zip(indices, obs, rewards, dones, infos):
+                episode = current[index]
+                episode["reward"].append(reward)
+                self._record(episode, env_obs, render)
+                if done:
+                    if "success" in info:
+                        episode["success"] = info["success"]
+                    episodes[index + num_envs * played[index]] = episode
+                    played[index] += 1
+                    if played[index] < rounds:
+                        restart.append(index)
+            if restart:
+                start(restart)
+        return [episodes[index] for index in range(num_episodes)]
 
     def _record(
-        self, batch: list[defaultdict[str, list[Any]]], obs: torch.Tensor, render: Callable[[Any], torch.Tensor] | None
+        self, episode: defaultdict[str, list[Any]], obs: torch.Tensor, render: Callable[[Any], torch.Tensor] | None
     ) -> None:
-        for episode, env_obs in zip(batch, obs.cpu()):
-            episode["obs"].append(env_obs)
+        episode["obs"].append(obs.cpu())
         if render is not None:
-            batch[0]["rendered"].append(render(self.env))
+            episode["rendered"].append(render(self.env))
 
     def play_episode(self, mode: str = "eval", render: Callable[[Any], torch.Tensor] | None = None) -> dict[str, Any]:
         """One whole episode (of the first environment), as play_episodes."""

@@ -244,7 +244,7 @@ class OnlineModule(nn.Module, ABC):
             self.compile_stages(compile_mode, compile_stages)
         if autocast_dtype is not None:
             self.autocast_stages(autocast_dtype, autocast_stages)
-        self.runner.done = True  # Start with a new episode.
+        self.runner.done[:] = True  # Start with new episodes.
         self.last_timings_log = (time.perf_counter(), self.num_steps)
 
         with self.progress:
@@ -263,7 +263,7 @@ class OnlineModule(nn.Module, ABC):
 
     @torch.no_grad()
     def collect(self, num_steps: int) -> int:
-        """Collect at least num_steps env steps (whole batches of num_envs); return how many."""
+        """Collect at least num_steps env steps (by collect_step, of up to num_envs each); return how many."""
         start = self.num_steps
         while self.num_steps < start + num_steps:
             self.collect_step()
@@ -272,12 +272,13 @@ class OnlineModule(nn.Module, ABC):
 
     @torch.no_grad()
     def collect_step(self) -> None:
-        """One step of every environment, stored in the replay buffer (each environment's episode separately)."""
+        """One step of every environment with an episode in progress, stored in the replay buffer (each environment's
+        episode separately). Environments whose episode has ended wait for the others before all restart."""
         next_eval_step = -(-self.num_steps // self.eval_freq) * self.eval_freq  # The first multiple from num_steps.
         if next_eval_step < self.num_steps + self.num_envs:
             self.eval_next = True
 
-        if self.runner.done:
+        if self.runner.all_done:
             self.num_episodes += self.num_envs
             if self.eval_next:
                 with self.timings.measure("eval/total"):
@@ -299,14 +300,14 @@ class OnlineModule(nn.Module, ABC):
 
         # Select actions, step the environments, and store the resulting experience.
         mode = "train" if self.num_steps >= self.num_seed else "random"
-        obs, rewards, dones, _ = self.runner.step(mode)
+        indices, obs, rewards, dones, _ = self.runner.step(mode)
         with self.timings.measure("replay_buffer/add_step"):
-            for env_index, (env_obs, action, reward, done) in enumerate(zip(obs, self.runner.action, rewards, dones)):
-                step = {"obs": env_obs, "action": action, "reward": reward}
+            for env_index, env_obs, reward, done in zip(indices, obs, rewards, dones):
+                step = {"obs": env_obs, "action": self.runner.action[env_index], "reward": reward}
                 self.replay_buffer.add_step(step, done=done, stream=env_index)
                 if done:
                     self.finished_returns.append(self.replay_buffer.last_episode_return)
-        self.num_steps += self.num_envs
+        self.num_steps += len(indices)
 
     def update(self, num_updates: int | None = None) -> None:
         """A round of gradient updates on replay-buffer batches (num_updates of them), then the round's metrics."""
