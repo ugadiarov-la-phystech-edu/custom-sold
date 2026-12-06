@@ -3,6 +3,7 @@ from sold.modeling.positional_encoding import PositionalEncoding
 import torch
 from torch import Tensor, nn
 from torch.nn import Dropout, Linear, Module, MultiheadAttention, RMSNorm
+import torch.nn.functional as F
 
 
 class SlotAggregationTransformer(nn.Module):
@@ -19,8 +20,12 @@ class SlotAggregationTransformer(nn.Module):
         hidden_dim: int,
         num_register_tokens: int = 0,
         dropout: float = 0.0,
+        grounding: nn.Module | None = None,
     ) -> None:
+        """grounding: grounds an instruction's words in each step's slots (sold.modeling.sold.grounding); its output is
+        added to the step's output token."""
         super().__init__()
+        self.grounding = grounding
         self.num_slots = num_slots
         self.num_register_tokens = num_register_tokens
         self.token_dim = token_dim
@@ -45,26 +50,58 @@ class SlotAggregationTransformer(nn.Module):
         self.positional_encoding = positional_encoding
         self.slot_projection = nn.Linear(slot_dim, self.token_dim)
 
-    def forward(self, slots: torch.Tensor, start: int = 0, index: torch.Tensor | None = None) -> torch.Tensor:
+    def forward(
+        self,
+        slots: torch.Tensor,
+        start: int = 0,
+        index: torch.Tensor | None = None,
+        words: torch.Tensor | None = None,
+        padding: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         """Output tokens from time step start on, shape (batch_size, sequence_length - start, token_dim).
 
         With index (a one-element tensor), only the token of that time step, (batch_size, 1, token_dim): the causal mask
         hides the later steps, so slots padded beyond index give the same token as slots ending at index.
+        words (batch_size, length, token_dim) and padding (batch_size, length): an encoded instruction, the same at
+        every step, for the grounding (and only with it).
         """
-        return self._encode(slots, start, return_attention=False, index=index)[0]
+        return self._encode(slots, start, return_attention=False, index=index, words=words, padding=padding)[0]
 
-    def forward_with_attention(self, slots: torch.Tensor, start: int = 0) -> tuple[torch.Tensor, list[torch.Tensor]]:
+    def forward_with_attention(
+        self,
+        slots: torch.Tensor,
+        start: int = 0,
+        words: torch.Tensor | None = None,
+        padding: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
         """The output tokens and each layer's head-averaged attention weights, (batch_size, num_tokens, num_tokens)."""
-        return self._encode(slots, start, return_attention=True)
+        return self._encode(slots, start, return_attention=True, words=words, padding=padding)
 
     def _encode(
-        self, slots: torch.Tensor, start: int, return_attention: bool, index: torch.Tensor | None = None
+        self,
+        slots: torch.Tensor,
+        start: int,
+        return_attention: bool,
+        index: torch.Tensor | None = None,
+        words: torch.Tensor | None = None,
+        padding: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, list]:
+        if (words is None) != (self.grounding is None) or (words is None) != (padding is None):
+            raise ValueError(
+                "An encoded instruction (words and padding) goes with a grounding module, and only with it."
+            )
         batch_size, sequence_length, num_slots, slot_dim = slots.shape
+        if words is not None and (words.shape[0] != batch_size or padding.shape[0] != batch_size):  # type: ignore[union-attr]
+            raise ValueError(f"Expected an instruction per sequence ({batch_size}), got {words.shape[0]}.")
         slot_tokens = self.slot_projection(slots)  # Project slots to token_dim.
 
         # Add the output and register tokens to the slots (at every batch and time step).
         out_and_register_tokens = self.out_and_register_tokens.repeat(batch_size, sequence_length, 1, 1)
+        if self.grounding is not None:  # The grounded instruction joins each step's output token (the last one).
+            grounded, _ = self.grounding(slot_tokens, words, padding)
+            out_and_register_tokens = out_and_register_tokens + F.pad(
+                grounded.unsqueeze(2), (0, 0, self.num_register_tokens, 0)
+            )
         tokens = torch.cat((slot_tokens, out_and_register_tokens), dim=2)
 
         time_encoded_tokens = self.positional_encoding(tokens)
