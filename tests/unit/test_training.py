@@ -635,16 +635,17 @@ def _fit_three_environments(tmp_path):
 
 
 def _instructed_sold(env, **overrides):
-    """A SOLD that records the instructions it is given and acts without them (its heads do not read them)."""
+    """A SOLD with language that records the instructions its action selection is given."""
     from sold.train_sold import SOLDModule
     from tests.conftest import tiny_sold_kwargs
 
     class InstructedSOLD(SOLDModule):
         def select_action(self, observation, is_first=False, mode="train", instruction=None):
             self.instructions.append(instruction.cpu().clone())
-            return super().select_action(observation, is_first, mode)
+            return super().select_action(observation, is_first, mode, instruction)
 
-    sold = InstructedSOLD(**tiny_sold_kwargs(env, **overrides))
+    language = {"max_length": 4, "embed_dim": 6, "vocab_size": 1000}
+    sold = InstructedSOLD(**tiny_sold_kwargs(env, language=language, **overrides))
     sold.instructions = []
     return sold
 

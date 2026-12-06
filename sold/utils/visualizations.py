@@ -262,14 +262,16 @@ def reward_figures(
     reconstruction: dict[str, torch.Tensor],
     rewards: torch.Tensor,
     predicted_rewards: torch.Tensor,
+    instruction: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
-    """Predicted vs. true rewards and, for slot-based autoencoders, the reward predictor's attention."""
+    """Predicted vs. true rewards and, for slot-based autoencoders, the reward predictor's attention (instruction: the
+    first sequence's static instruction (1, max_length), with language)."""
     images, reconstructions = reconstruction["images"][0], reconstruction["reconstructions"][0]
     figures = {
         "reward_prediction": visualize_reward_prediction(images, reconstructions, rewards[0], predicted_rewards[0])
     }
     if "masks" in reconstruction:
-        attention_weights = get_attention_weights(reward_predictor, reconstruction["slots"][0:1])
+        attention_weights = get_attention_weights(reward_predictor, reconstruction["slots"][0:1], instruction)
         figures["reward_predictor_attention"] = visualize_reward_predictor_attention(
             images,
             reconstructions,
@@ -289,8 +291,10 @@ def imagination_figures(
     imagined_slots: torch.Tensor,
     num_context: int,
     predicted_rewards: torch.Tensor,
+    instruction: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
-    """An imagined trajectory with predicted rewards and, for slot-based autoencoders, the actor's attention."""
+    """An imagined trajectory with predicted rewards and, for slot-based autoencoders, the actor's attention
+    (instruction: the first sequence's static instruction (1, max_length), with language)."""
     outputs = autoencoder.decode(imagined_slots[0:1])
     rewards = predicted_rewards[0].tolist()
     x_ticks = np.array([""] * num_context + [f"rew={rewards[0]:.2f}"] + [f"{r:.2f}" for r in rewards[1:]])
@@ -302,7 +306,7 @@ def imagination_figures(
         )
     }
     if "masks" in outputs:
-        attention_weights = get_attention_weights(actor, imagined_slots[:1])
+        attention_weights = get_attention_weights(actor, imagined_slots[:1], instruction)
         figures["actor_attention"] = visualize_output_attention(
             attention_weights, outputs["reconstructions"][0], outputs["rgbs"][0], outputs["masks"][0]
         )
