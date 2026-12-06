@@ -3,6 +3,7 @@
 # text-as-query grounding (S5a); the PushRed SAVi (8 slots) stays frozen. Vision-only baseline:
 # model.env.instruction=null model.language=null (together: language.max_length
 # comes from the instruction) with another experiment name.
+# Frozen T5 embeddings instead of learned ones: model.language.embeddings=t5.
 defaults:
   - pick_red_frozen
   - override /environment@model.env: pick_multicolor
@@ -12,6 +13,7 @@ experiment: pick_multicolor_4layers_savi8_s5a
 model:
   language:
     max_length: ${model.env.instruction.max_length}
-    embed_dim: 32
+    embeddings: learned  # Or t5: the frozen T5-small outputs cached by multi_object_fetch.
+    embed_dim: 32  # Learned embeddings only.
     num_layers: 1
     grounding_layers: 1

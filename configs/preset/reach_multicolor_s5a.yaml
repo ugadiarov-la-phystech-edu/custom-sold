@@ -3,6 +3,7 @@
 # it through text-as-query grounding (S5a); the ReachRed SAVi (7 slots) stays frozen, 4-layer heads as in the paper.
 # Vision-only baseline: model.env.instruction=null model.language=null (together: language.max_length
 # comes from the instruction) with another experiment name.
+# Frozen T5 embeddings instead of learned ones: model.language.embeddings=t5.
 defaults:
   - override /environment@model.env: reach_multicolor
 
@@ -14,7 +15,8 @@ model:
   num_eval_episodes: 30
   language:
     max_length: ${model.env.instruction.max_length}
-    embed_dim: 32
+    embeddings: learned  # Or t5: the frozen T5-small outputs cached by multi_object_fetch.
+    embed_dim: 32  # Learned embeddings only.
     num_layers: 1  # Word layers of the instruction encoder.
     grounding_layers: 1  # Blocks of the words' attention over the slots.
   autoencoder:

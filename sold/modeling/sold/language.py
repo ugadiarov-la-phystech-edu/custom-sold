@@ -1,3 +1,6 @@
+import numpy as np
+import os
+from sold.utils.t5_cache import t5_sentence_table
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -28,10 +31,18 @@ class WordLayer(nn.Module):
         return words + self.linear2(F.silu(self.linear1(self.mlp_norm(words))))
 
 
+EMBEDDINGS = ("learned", "t5")
+
+
 class InstructionEncoder(nn.Module):
     """Encodes instructions, T5 ids (batch_size, max_length) padded with 0, into word tokens (batch_size, max_length,
-    token_dim): learned embeddings and positions, then num_layers WordLayers. Returns the tokens and the padding mask
-    (True at padding)."""
+    token_dim): word embeddings, projected, plus learned positions, then num_layers WordLayers. Returns the tokens and
+    the padding mask (True at padding).
+
+    embeddings: "learned", an embedding of embed_dim per T5 id, or "t5", the frozen T5-small encoder outputs of the
+    whole sentence cached by multi_object_fetch (cache_path, its language/embeds.pkl by default), contextual: the same
+    word differs between sentences. With "t5", only the cached instructions of at most max_length ids can be encoded.
+    """
 
     def __init__(
         self,
@@ -42,10 +53,24 @@ class InstructionEncoder(nn.Module):
         vocab_size: int = T5_VOCAB_SIZE,
         embed_dim: int = 32,
         num_layers: int = 1,
+        embeddings: str = "learned",
+        cache_path: str | os.PathLike | None = None,
     ) -> None:
         super().__init__()
+        if embeddings not in EMBEDDINGS:
+            raise ValueError(f"Unknown embeddings {embeddings!r}; expected one of {EMBEDDINGS}.")
         self.max_length = max_length
-        self.embedding = nn.Embedding(vocab_size, embed_dim, padding_idx=0)
+        self.embedding: nn.Embedding | None = None
+        if embeddings == "learned":
+            self.embedding = nn.Embedding(vocab_size, embed_dim, padding_idx=0)
+        else:  # Frozen and rebuilt from the cache, so not in checkpoints.
+            ids, vectors = t5_sentence_table(max_length, cache_path)
+            self.register_buffer("sentence_ids", torch.from_numpy(ids), persistent=False)
+            self.register_buffer("sentence_vectors", torch.from_numpy(vectors), persistent=False)
+            # In checkpoints instead of the table: loading checks that the cache has not changed.
+            checksum = [float(ids.sum()), float(vectors.astype(np.float64).sum())]
+            self.register_buffer("table_checksum", torch.tensor(checksum, dtype=torch.float64))
+            embed_dim = vectors.shape[-1]
         self.projection = nn.Linear(embed_dim, token_dim)
         self.positions = nn.Parameter(torch.empty(max_length, token_dim))
         nn.init.normal_(self.positions, std=0.02)
@@ -56,7 +81,25 @@ class InstructionEncoder(nn.Module):
         if ids.shape[-1] != self.max_length:
             raise ValueError(f"Expected instructions of {self.max_length} ids, got {ids.shape[-1]}.")
         padding = ids == 0
-        words = self.projection(self.embedding(ids)) + self.positions
+        words = self.projection(self.embed(ids)) + self.positions
         for layer in self.layers:
             words = layer(words, padding)
         return self.norm(words), padding
+
+    def embed(self, ids: torch.Tensor) -> torch.Tensor:
+        """The word embeddings (batch_size, max_length, embed_dim) of instructions."""
+        if self.embedding is not None:
+            return self.embedding(ids)
+        match = (ids.unsqueeze(1) == self.sentence_ids.unsqueeze(0)).all(-1)  # (batch_size, num_sentences)
+        found = match.any(-1)
+        if not torch.compiler.is_compiling() and not found.all():  # Eager only: no graph break when compiled.
+            raise ValueError(f"The instruction {ids[~found][0].tolist()} is not among the cached T5 sentences.")
+        vectors = self.sentence_vectors[match.int().argmax(-1)]
+        return torch.where(found[:, None, None], vectors, torch.nan)  # Compiled, a missing sentence gives NaN losses.
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):  # type: ignore[no-untyped-def]
+        key = prefix + "table_checksum"
+        if hasattr(self, "table_checksum") and key in state_dict:
+            if not torch.allclose(state_dict[key].to(self.table_checksum), self.table_checksum):
+                raise ValueError("The T5 cache differs from the one the checkpoint was trained with.")
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)

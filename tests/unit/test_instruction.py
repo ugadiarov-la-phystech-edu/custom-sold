@@ -63,6 +63,14 @@ def test_a_scalar_cache_entry_is_one_id():
     assert env.instruction_ids.tolist() == [352, 0, 0, 0]
 
 
+def test_the_wrapper_loads_the_given_cache(tmp_path):
+    env = StaticInstruction(
+        fakes.FakeInstructionEnv(), 4, cache_path=fakes.write_fake_t5_cache(tmp_path / "embeds.pkl")
+    )
+    env.reset()
+    assert env.instruction_ids.tolist() == [352, 646, 0, 0]
+
+
 def test_max_length_must_be_positive():
     with pytest.raises(ValueError, match="max_length must be positive"):
         _wrapped(max_length=0)
@@ -98,7 +106,7 @@ def test_make_env_wraps_the_mof_suite(monkeypatch):
 
 
 def test_the_wrapper_loads_the_default_cache(monkeypatch):
-    monkeypatch.setattr(instruction_module, "load_token_cache", lambda: {"go left": [7, 8]})
+    monkeypatch.setattr(instruction_module, "load_token_cache", lambda path=None: {"go left": [7, 8]})
     env = StaticInstruction(fakes.FakeInstructionEnv(), 3)
     env.reset()
     assert env.instruction_ids.tolist() == [7, 8, 0]

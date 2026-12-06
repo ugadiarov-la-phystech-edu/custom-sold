@@ -142,3 +142,17 @@ def test_multicolor_episodes_last_50_agent_steps(task):
     finally:
         env.close()
     assert steps == 50
+
+
+def test_t5_embeddings_of_the_real_instructions():
+    pytest.importorskip("multi_object_fetch.language")
+    from sold.modeling.sold.language import InstructionEncoder
+    from sold.utils.t5_cache import load_t5_cache
+
+    token_cache, embed_cache = load_t5_cache()[:2]
+    encoder = InstructionEncoder(16, max_length=8, num_heads=2, hidden_dim=32, embeddings="t5")
+    sentence = np.atleast_1d(token_cache["reach the red object"])
+    assert len(sentence) <= 8
+    vectors = encoder.embed(torch.tensor(np.pad(sentence, (0, 8 - len(sentence))))[None])[0]
+    expected = torch.from_numpy(np.asarray(embed_cache["reach the red object"], np.float32))
+    assert torch.equal(vectors[: len(sentence)], expected) and not vectors[len(sentence) :].any()

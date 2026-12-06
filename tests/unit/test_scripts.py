@@ -231,9 +231,18 @@ def test_static_instruction_presets(preset, name, slots):
     model = OmegaConf.to_container(cfg.model, resolve=True)  # Not Hydra's runtime interpolations.
     env = model["env"]
     assert env["name"] == name and env["max_episode_steps"] == 50 and env["instruction"] == {"max_length": 8}
-    assert model["language"] == {"max_length": 8, "embed_dim": 32, "num_layers": 1, "grounding_layers": 1}
+    assert model["language"] == {
+        "max_length": 8,
+        "embeddings": "learned",
+        "embed_dim": 32,
+        "num_layers": 1,
+        "grounding_layers": 1,
+    }
     assert cfg.experiment.endswith(f"_4layers_{slots}_s5a") and model["actor"]["num_layers"] == 4
     assert baseline.model.env.instruction is None and baseline.model.language is None
+    with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
+        t5 = compose("train_sold", overrides=[f"preset={preset}", "model.language.embeddings=t5"])
+    assert t5.model.language.embeddings == "t5"
 
 
 @pytest.mark.parametrize(
