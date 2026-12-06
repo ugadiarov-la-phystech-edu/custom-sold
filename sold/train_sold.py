@@ -8,6 +8,7 @@ import numpy as np
 from omegaconf import DictConfig
 import os
 from sold import rl
+from sold.data.info import Fields
 from sold.envs.vector import VectorEnv
 from sold.modeling.autoencoder.base import Autoencoder
 from sold.modeling.autoencoder.losses import reconstruction_loss
@@ -71,6 +72,7 @@ class Imagination:
     imagined_slots: torch.Tensor  # Context and imagined slots (detached), (batch_size, num_context + horizon, ...)
     num_context: int
     predicted_rewards: torch.Tensor  # (batch_size, horizon)
+    instruction: torch.Tensor | None = None  # The static instruction of each imagined sequence, with language.
 
 
 class SOLDModule(OnlineModule):
@@ -111,14 +113,19 @@ class SOLDModule(OnlineModule):
         profile: bool = True,
         keep_last_checkpoint_only: bool = False,
         optimization: Mapping[str, Mapping[str, float]] | None = None,  # Or flat legacy_hparams (old checkpoints).
+        language: Mapping[str, Any] | None = None,
         **legacy_hparams: Any,
     ) -> None:
+        """language: the settings with which the reward predictor, actor and critic read a static instruction
+        (modeling.sold.prediction.Predictor), for environments with instructions (sold.envs.wrappers.instruction)."""
         optimization = optimization_settings(optimization, legacy_hparams)
+        language = None if language is None else dict(language)
         # Every constructor argument but env, as Lightning's save_hyperparameters stored them in checkpoints.
         hparams = {
             name: value
             for name, value in locals().items()
             if name not in ("self", "env", "legacy_hparams", "__class__")
+            and not (name == "language" and value is None)  # Text-off checkpoints keep their hyperparameters.
         }
         self.min_num_context, self.max_num_context = (
             (num_context, num_context) if isinstance(num_context, int) else num_context
@@ -153,16 +160,18 @@ class SOLDModule(OnlineModule):
         self.autoencoder = autoencoder
         if not finetune_autoencoder:  # Its weights are never updated, so they collect no gradients.
             self.autoencoder.requires_grad_(False)
+        self.language = language
+        head_infos = regression_infos | ({} if language is None else {"language": language})
         self.actor = actor(
-            **regression_infos,
+            **head_infos,
             output_dim=env.action_space.shape[0],
             lower_bound=env.action_space.low,
             upper_bound=env.action_space.high,
         )
-        self.critic = critic(**regression_infos)
+        self.critic = critic(**head_infos)
         self.critic_target = copy.deepcopy(self.critic)
         self.critic_target.requires_grad_(False)  # Updated only by EMA, never by gradients.
-        self.reward_predictor = reward_predictor(**regression_infos)
+        self.reward_predictor = reward_predictor(**head_infos)
         self.dynamics_predictor = dynamics_predictor(
             num_slots=autoencoder.num_slots,
             slot_dim=autoencoder.slot_dim,
@@ -204,6 +213,9 @@ class SOLDModule(OnlineModule):
             self.optimizers
         )
         images, actions, rewards = batch["obs"] / 255.0, batch["action"], batch["reward"]
+        self._check_language(batch.get("instruction"), "The replay buffer")
+        # The static instruction of each sequence: the same at every step.
+        instruction = batch["instruction"][:, 0] if "instruction" in batch else None
 
         # Without fine-tuning, the autoencoder forward pass needs no autograd graph.
         with self.measure_gpu("learn/autoencoder"), torch.set_grad_enabled(self.finetune_autoencoder):
@@ -222,7 +234,7 @@ class SOLDModule(OnlineModule):
 
         # Learn to predict rewards from the slot representation.
         with self.measure_gpu("learn/reward_loss"):
-            outputs |= self.compute_reward_loss(images, outputs["reconstructions"], slots, rewards)
+            outputs |= self.compute_reward_loss(images, outputs["reconstructions"], slots, rewards, instruction)
         self._optimize("reward", reward_optimizer, outputs["reward_loss"])
 
         # Update the target critic network.
@@ -231,7 +243,7 @@ class SOLDModule(OnlineModule):
 
         # Perform latent imagination to train the actor and critic.
         with self.measure_gpu("learn/imagination"):
-            imagination = self.imagine_ahead(slots, actions)
+            imagination = self.imagine_ahead(slots, actions, instruction)
 
         # Learn the actor.
         with self.measure_gpu("learn/actor_loss"):
@@ -250,23 +262,59 @@ class SOLDModule(OnlineModule):
                 imagination.num_context,
                 imagination.lambda_returns,
                 imagination.predicted_values_targ,
+                imagination.instruction,
             )
         self._optimize("critic", critic_optimizer, outputs["critic_loss"])
 
         if visualize:
             with self.measure_gpu("learn/visualization"):
-                self.log_visualizations(rewards, reconstruction, outputs, imagination)
+                self.log_visualizations(rewards, reconstruction, outputs, imagination, instruction)
         return outputs
+
+    @staticmethod
+    def _language_args(instruction: torch.Tensor | None) -> tuple[torch.Tensor, ...]:
+        """A stage's extra instruction argument, passed only with language: without it the stages run as before."""
+        return () if instruction is None else (instruction,)
+
+    def _check_language(self, instruction: torch.Tensor | None, source: str) -> None:
+        """Instructions (their ids in the last dimension) must come with language, and only with it."""
+        if instruction is not None and self.language is None:
+            raise ValueError(f"{source} has instructions, but the model was built without language.")
+        if instruction is None and self.language is not None:
+            raise ValueError(f"{source} has no instructions, but the model was built with language.")
+        if instruction is not None and instruction.dtype != torch.int64:
+            raise ValueError(f"{source} has instructions of dtype {instruction.dtype}, not token ids (torch.int64).")
+        if (
+            instruction is not None
+            and self.language is not None
+            and instruction.shape[-1] != self.language["max_length"]
+        ):
+            raise ValueError(
+                f"{source} has instructions of {instruction.shape[-1]} ids, but the model reads "
+                f"max_length={self.language['max_length']}."
+            )
+
+    def check_replay_buffer_fields(self, fields: Fields) -> None:
+        field = fields.get("instruction")
+        instruction = None if field is None else torch.empty(field.shape, dtype=field.dtype)
+        self._check_language(instruction, "The saved replay buffer")
 
     @torch.no_grad()
     def log_visualizations(
-        self, rewards: torch.Tensor, reconstruction: dict[str, Any], outputs: dict[str, Any], imagination: Imagination
+        self,
+        rewards: torch.Tensor,
+        reconstruction: dict[str, Any],
+        outputs: dict[str, Any],
+        imagination: Imagination,
+        instruction: torch.Tensor | None = None,
     ) -> None:
         """Log figures of the first sample of a training batch (after each evaluation).
 
-        reconstruction: the autoencoder's outputs; outputs: those of compute_dynamics_loss and compute_reward_loss.
-        Attention maps show the reward predictor and actor after this step's update.
+        reconstruction: the autoencoder's outputs; outputs: those of compute_dynamics_loss and compute_reward_loss;
+        instruction: the batch's static instructions, with language. Attention maps show the reward predictor and actor
+        after this step's update.
         """
+        first_instruction = None if instruction is None else instruction[:1]
         self.log_image(
             "autoencoder_reconstruction",
             self.autoencoder.visualize_reconstruction({k: v[0] for k, v in reconstruction.items() if v.dim() > 0}),
@@ -275,13 +323,16 @@ class SOLDModule(OnlineModule):
             "dynamics_prediction",
             dynamics_figure(self.autoencoder, reconstruction, outputs["num_context"], outputs["predicted_outputs"]),
         )
-        figures = reward_figures(self.reward_predictor, reconstruction, rewards, outputs["predicted_rewards"])
+        figures = reward_figures(
+            self.reward_predictor, reconstruction, rewards, outputs["predicted_rewards"], first_instruction
+        )
         figures |= imagination_figures(
             self.autoencoder,
             self.actor,
             imagination.imagined_slots,
             imagination.num_context,
             imagination.predicted_rewards,
+            None if imagination.instruction is None else imagination.instruction[:1],
         )
         for name, image in figures.items():
             self.log_image(name, image)
@@ -346,13 +397,20 @@ class SOLDModule(OnlineModule):
         }
 
     def compute_reward_loss(
-        self, images: torch.Tensor, reconstructions: torch.Tensor, slots: torch.Tensor, rewards: torch.Tensor
+        self,
+        images: torch.Tensor,
+        reconstructions: torch.Tensor,
+        slots: torch.Tensor,
+        rewards: torch.Tensor,
+        instruction: torch.Tensor | None = None,
     ) -> dict[str, Any]:
-        return self._reward_loss_stage(slots, rewards)
+        return self._reward_loss_stage(slots, rewards, *self._language_args(instruction))
 
-    def _reward_loss_stage(self, slots: torch.Tensor, rewards: torch.Tensor) -> dict[str, Any]:
+    def _reward_loss_stage(
+        self, slots: torch.Tensor, rewards: torch.Tensor, instruction: torch.Tensor | None = None
+    ) -> dict[str, Any]:
         is_firsts = torch.isnan(rewards)  # We add NaN as a reward on the first time-step.
-        predicted_rewards_dist = self.reward_predictor(slots.detach())
+        predicted_rewards_dist = self.reward_predictor(slots.detach(), instruction=instruction)
         log_probs = predicted_rewards_dist.log_prob(torch.nan_to_num(rewards).unsqueeze(2))
         # Masked means: boolean indexing syncs with the GPU.
         valid = (~is_firsts).to(log_probs.dtype)
@@ -367,15 +425,22 @@ class SOLDModule(OnlineModule):
             "reward_mse_loss": (squared_errors * valid).sum() / num_valid,
         }
 
-    def imagine_ahead(self, slots: torch.Tensor, actions: torch.Tensor) -> Imagination:
+    def imagine_ahead(
+        self, slots: torch.Tensor, actions: torch.Tensor, instruction: torch.Tensor | None = None
+    ) -> Imagination:
+        """instruction: each sequence's static instruction (batch_size, max_length), with language."""
         self.dynamics_predictor.eval()
         num_context = self.max_num_context if self.start_imagination_from_every else self.sample_num_context()
+        if instruction is not None and self.start_imagination_from_every:  # One imagined sequence per start.
+            instruction = instruction.repeat_interleave(slots.shape[1] - self.max_num_context + 1, dim=0)
         # Only the actor (and through the imagined slots the dynamics model) gets gradients.
         with FreezeParameters([self.reward_predictor, self.critic]):
-            outputs = self._imagination_stage(slots, actions, num_context)
-        return Imagination(**outputs, num_context=num_context)
+            outputs = self._imagination_stage(slots, actions, num_context, *self._language_args(instruction))
+        return Imagination(**outputs, num_context=num_context, instruction=instruction)
 
-    def _imagination_stage(self, slots: torch.Tensor, actions: torch.Tensor, num_context: int) -> dict[str, Any]:
+    def _imagination_stage(
+        self, slots: torch.Tensor, actions: torch.Tensor, num_context: int, instruction: torch.Tensor | None = None
+    ) -> dict[str, Any]:
         action_log_probs, action_entropies = [], []
         if self.start_imagination_from_every:
             slots_context = (
@@ -391,7 +456,7 @@ class SOLDModule(OnlineModule):
             actions_context = actions[:, 1:num_context].detach()
 
         for _ in range(self.imagination_horizon):
-            action_dist = self.actor(slots_context.detach(), start=slots_context.shape[1] - 1)
+            action_dist = self.actor(slots_context.detach(), start=slots_context.shape[1] - 1, instruction=instruction)
             selected_action = action_dist.rsample().squeeze(1)
             actions_context = torch.cat([actions_context, selected_action.unsqueeze(1)], dim=1)
             action_log_probs.append(action_dist.log_prob(selected_action.unsqueeze(1)))
@@ -402,12 +467,14 @@ class SOLDModule(OnlineModule):
             )
             slots_context = torch.cat([slots_context, predicted_slots], dim=1)
 
-        predicted_rewards = self.reward_predictor(slots_context, start=num_context).mean.squeeze(-1)
-        predicted_values = self.critic(slots_context, start=num_context).mean.squeeze(-1)
+        predicted_rewards = self.reward_predictor(slots_context, start=num_context, instruction=instruction)
+        predicted_values = self.critic(slots_context, start=num_context, instruction=instruction)
+        predicted_rewards, predicted_values = predicted_rewards.mean.squeeze(-1), predicted_values.mean.squeeze(-1)
         slots_context = slots_context.detach()
+        values_targ = self.critic_target(slots_context[:, :-1], start=num_context - 1, instruction=instruction)
         return {
             "lambda_returns": self.compute_lambda_returns(predicted_rewards, predicted_values),
-            "predicted_values_targ": self.critic_target(slots_context[:, :-1], start=num_context - 1).mean.squeeze(-1),
+            "predicted_values_targ": values_targ.mean.squeeze(-1),
             "action_log_probs": torch.stack(action_log_probs, dim=1).squeeze(2),
             "action_entropies": torch.stack(action_entropies, dim=1),
             "imagined_slots": slots_context,
@@ -449,8 +516,11 @@ class SOLDModule(OnlineModule):
         num_context: int,
         lambda_returns: torch.Tensor,
         predicted_values_targ: torch.Tensor,
+        instruction: torch.Tensor | None = None,
     ) -> dict[str, Any]:
-        return self._critic_loss_stage(imagined_slots, num_context, lambda_returns, predicted_values_targ)
+        return self._critic_loss_stage(
+            imagined_slots, num_context, lambda_returns, predicted_values_targ, *self._language_args(instruction)
+        )
 
     def _critic_loss_stage(
         self,
@@ -458,9 +528,10 @@ class SOLDModule(OnlineModule):
         num_context: int,
         lambda_returns: torch.Tensor,
         predicted_values_targ: torch.Tensor,
+        instruction: torch.Tensor | None = None,
     ) -> dict[str, Any]:
         return rl.losses.critic_loss(
-            self.critic(imagined_slots[:, :-1], start=num_context - 1),
+            self.critic(imagined_slots[:, :-1], start=num_context - 1, instruction=instruction),
             lambda_returns,
             predicted_values_targ,
             self.discounts,
@@ -479,8 +550,7 @@ class SOLDModule(OnlineModule):
     ) -> torch.Tensor:
         if mode not in ("train", "eval", "random"):
             raise ValueError(f"Invalid mode: {mode}")
-        if instruction is not None:
-            raise ValueError("The environment gives instructions, but the model was built without language.")
+        self._check_language(instruction, "The environment")
         observation = observation / 255.0  # (num_envs, 3, height, width)
         num_envs = observation.shape[0]
 
@@ -502,7 +572,7 @@ class SOLDModule(OnlineModule):
                 [torch.from_numpy(self.env.action_space.sample().astype(np.float32)) for _ in range(num_envs)]
             ).to(self.actor.lower_bound.device)
             return torch.clamp(selected_action, self.actor.lower_bound, self.actor.upper_bound)
-        return self._act_stage(self._slot_history, index, mode).clone()
+        return self._act_stage(self._slot_history, index, mode, *self._language_args(instruction)).clone()
 
     def _encode_stage(
         self, images: torch.Tensor, actions: torch.Tensor, prior_slots: torch.Tensor | None
@@ -510,9 +580,12 @@ class SOLDModule(OnlineModule):
         """One SAVi step: the slots (num_envs, 1, num_slots, slot_dim) of images (num_envs, 1, 3, height, width)."""
         return self.autoencoder.encode(images, actions, prior_slots=prior_slots)
 
-    def _act_stage(self, slot_history: torch.Tensor, index: torch.Tensor, mode: str) -> torch.Tensor:
-        """The actions (num_envs, action_dim) at time step index of the slot history: sampled ("train") or the mode."""
-        action_dist = self.actor(slot_history, index=index)
+    def _act_stage(
+        self, slot_history: torch.Tensor, index: torch.Tensor, mode: str, instruction: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        """The actions (num_envs, action_dim) at time step index of the slot history: sampled ("train") or the mode;
+        instruction: the episodes' static instructions (num_envs, max_length), with language."""
+        action_dist = self.actor(slot_history, index=index, instruction=instruction)
         selected_action = action_dist.sample() if mode == "train" else action_dist.mode
         selected_action = selected_action.reshape(slot_history.shape[0], -1)
         # Clamp every dimension to its own bounds (the actor keeps them as buffers on the module's device).

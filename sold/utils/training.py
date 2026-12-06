@@ -9,6 +9,7 @@ from pathlib import Path
 import random
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn, TimeRemainingColumn
 import shutil
+from sold.data.info import Fields
 from sold.data.ring_buffer import BOOKKEEPING_FILE, RingBufferDataset
 from sold.data.utils import sample_batches
 from sold.envs.vector import SingleEnv
@@ -514,6 +515,9 @@ class OnlineModule(nn.Module, ABC):
         if "replay_buffer_path" in checkpoint:
             self.restore_replay_buffer(checkpoint)
 
+    def check_replay_buffer_fields(self, fields: Fields) -> None:
+        """Raise if a saved replay buffer's fields do not suit the model (subclasses check theirs)."""
+
     def restore_replay_buffer(self, checkpoint: dict[str, Any]) -> None:
         """Load the replay buffer files the checkpoint points to, described by their bookkeeping.pt (consistent with
         the files and, for a live buffer, possibly newer than the checkpoint) or, for older checkpoints without that
@@ -542,6 +546,7 @@ class OnlineModule(nn.Module, ABC):
             return
         if info.fields is None:
             raise ValueError("Cannot load replay buffer without fields.")
+        self.check_replay_buffer_fields(info.fields)  # Before copying the buffer's files.
         self.replay_buffer.load_from_disk_storage(path, bookkeeping)
         logger.info(
             "Restored %d episodes (%d steps) of the replay buffer from %s, described by %s.",
