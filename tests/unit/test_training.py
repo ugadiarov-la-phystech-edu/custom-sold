@@ -99,6 +99,24 @@ def _runner(timings=None, **env_kwargs):
     return EpisodeRunner(env, policy, timings), calls
 
 
+def test_episode_runner_passes_the_episodes_instruction_to_the_policy():
+    calls = []
+
+    def policy(obs, is_first, mode, instruction):
+        calls.append(instruction.clone())
+        return torch.zeros(obs.shape[0], 2)
+
+    runner = EpisodeRunner(SingleEnv(fakes.make_fake_env(instruction={"max_length": 4})), policy)
+    runner.reset()
+    runner.step("train")
+    runner.step("train")
+    assert torch.equal(runner.instruction, torch.tensor([[352, 646, 0, 0]]))
+    assert [call.tolist() for call in calls] == [[[352, 646, 0, 0]]] * 2
+    runner.done = True
+    runner.play_episode()
+    assert calls[-1].tolist() == [[352, 12, 8, 269]]  # The next episode's instruction.
+
+
 def test_episode_runner_times_collection_and_evaluation_separately():
     timings = Timings()
     runner, _ = _runner(timings)
@@ -458,6 +476,66 @@ def test_runner_plays_episodes_in_batches_of_environments():
 def _fit_three_environments(tmp_path):
     sold = make_tiny_sold(fakes.FakeBatchEnv(3), max_steps=40, save_replay_buffer=False)
     return sold, fit_sold(sold, tmp_path)
+
+
+def _instructed_sold(env, **overrides):
+    """A SOLD that records the instructions it is given and acts without them (its heads do not read them)."""
+    from sold.train_sold import SOLDModule
+    from tests.conftest import tiny_sold_kwargs
+
+    class InstructedSOLD(SOLDModule):
+        def select_action(self, observation, is_first=False, mode="train", instruction=None):
+            self.instructions.append(instruction.cpu().clone())
+            return super().select_action(observation, is_first, mode)
+
+    sold = InstructedSOLD(**tiny_sold_kwargs(env, **overrides))
+    sold.instructions = []
+    return sold
+
+
+def _stored_instructions(buffer):
+    return [buffer.ring_buffer["instruction"][start:end] for start, end in buffer.episode_boundaries]
+
+
+_IDS = [[352, 646, 0, 0], [352, 12, 8, 269]]
+
+
+@pytest.mark.parametrize("num_envs", [1, 2])
+def test_fit_stores_each_episodes_instruction_at_every_step(tmp_path, num_envs):
+    instruction = {"max_length": 4}
+    env = (
+        fakes.make_fake_env(instruction=instruction)
+        if num_envs == 1
+        else fakes.FakeBatchEnv(2, instruction=instruction)
+    )
+    sold = _instructed_sold(env)
+    fit_sold(sold, tmp_path)
+    assert sold.replay_buffer.ring_buffer["instruction"].dtype == np.int64
+    episodes = _stored_instructions(sold.replay_buffer)
+    assert len(episodes) >= 3
+    for episode in episodes:  # Constant over each episode, its reset step included.
+        assert (episode == episode[0]).all() and episode[0].tolist() in _IDS
+    assert {tuple(episode[0]) for episode in episodes} == {tuple(ids) for ids in _IDS}  # Episodes change instruction.
+    assert all(call.shape == (num_envs, 4) and call.tolist()[0] in _IDS for call in sold.instructions)
+    if num_envs == 2:  # The environments (seeds 0 and 1) have different instructions, stored per environment.
+        assert sold.instructions[0].tolist() == _IDS
+        assert episodes[0][0].tolist() != episodes[1][0].tolist()  # The two environments' first stored episodes.
+
+
+def test_fit_resumes_with_the_stored_instructions(tmp_path):
+    env = fakes.make_fake_env(instruction={"max_length": 4})
+    logger = fit_sold(_instructed_sold(env), tmp_path / "first")
+    checkpoint = sorted((Path(logger.log_dir) / "checkpoints").glob("*.ckpt"))[-1]
+    resumed = _instructed_sold(fakes.make_fake_env(instruction={"max_length": 4}), max_steps=60)
+    fit_sold(resumed, tmp_path / "second", checkpoint=checkpoint)
+    assert resumed.num_steps >= 60 and resumed.instructions
+    for episode in _stored_instructions(resumed.replay_buffer):
+        assert (episode == episode[0]).all() and episode[0].tolist() in _IDS
+
+
+def test_a_model_without_language_rejects_instructions(tmp_path):
+    with pytest.raises(ValueError, match="built without language"):
+        fit_sold(make_tiny_sold(fakes.make_fake_env(instruction={"max_length": 4})), tmp_path)
 
 
 def test_fit_with_several_environments(tmp_path):

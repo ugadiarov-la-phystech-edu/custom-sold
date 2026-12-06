@@ -41,6 +41,56 @@ def test_vector_env_steps_each_environment_in_its_own_process():
     env.close()  # Closing again does nothing.
 
 
+def test_single_env_gives_the_episodes_instruction():
+    single = SingleEnv(fakes.make_fake_env(instruction={"max_length": 4}))
+    assert single.instruction_ids is None  # Known only after a reset.
+    single.reset()
+    assert single.instruction_ids.tolist() == [[352, 646, 0, 0]] and single.instruction_ids.dtype == torch.int64
+    single.step(torch.zeros(1, 2))
+    assert single.instruction_ids.tolist() == [[352, 646, 0, 0]]
+    single.reset()
+    assert single.instruction_ids.tolist() == [[352, 12, 8, 269]]
+
+
+def test_environments_without_instructions_give_none():
+    single = SingleEnv(fakes.make_fake_env())
+    single.reset()
+    assert single.instruction_ids is None
+    env = VectorEnv(functools.partial(fakes.make_fake_env, max_episode_steps=4), num_envs=1)
+    try:
+        env.reset()
+        assert env.instruction_ids is None
+    finally:
+        env.close()
+
+
+def test_vector_env_gathers_the_instructions_of_its_workers():
+    factory = functools.partial(fakes.make_fake_env, max_episode_steps=4, instruction={"max_length": 4})
+    env = VectorEnv(factory, num_envs=2, seed=0)
+    try:
+        assert env.instruction_ids is None
+        env.reset()  # Workers' seeds 0 and 1000 start at different instructions.
+        assert env.instruction_ids.tolist() == [[352, 646, 0, 0], [352, 12, 8, 269]]
+        assert env.instruction_ids.dtype == torch.int64
+        env.step(torch.zeros(2, 2))
+        assert env.instruction_ids.tolist() == [[352, 646, 0, 0], [352, 12, 8, 269]]
+        env.reset()
+        assert env.instruction_ids.tolist() == [[352, 12, 8, 269], [352, 646, 0, 0]]
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize(
+    "ids",
+    [[np.zeros(4, np.int64), None], [None, np.zeros(4, np.int64)], [np.zeros(4, np.int64), np.zeros(3, np.int64)]],
+)
+def test_batched_instructions_must_agree(ids):
+    from sold.envs.vector import _batch_instruction_ids
+
+    with pytest.raises(ValueError, match="differ in presence or length"):
+        _batch_instruction_ids(ids)
+
+
 def test_vector_env_raises_the_errors_of_its_workers():
     with pytest.raises(RuntimeError, match="(?s)Environment worker 0 failed.*broken environment"):
         VectorEnv(fakes.make_broken_env, num_envs=1)
@@ -81,7 +131,16 @@ def test_env_worker_serves_requests(monkeypatch):
     env_worker(child, factory, 7)
     replies = [connection.recv() for _ in range(4)]
     assert seeds == [7] and [status for status, _ in replies] == ["ok"] * 4
-    assert replies[0][1][1] == 8 and replies[1][1].shape == (3, 16, 16) and replies[2][1][2] is False
+    assert replies[0][1][1] == 8 and replies[2][1][2] is False
+    obs, instruction_ids = replies[1][1]
+    assert obs.shape == (3, 16, 16) and instruction_ids is None  # No instruction without StaticInstruction.
+
+    connection, child = multiprocessing.Pipe()
+    for request in [("reset", None), ("close", None)]:
+        connection.send(request)
+    env_worker(child, lambda seed: fakes.make_fake_env(seed=seed, instruction={"max_length": 4}), 7)
+    connection.recv()
+    assert connection.recv()[1][1].tolist() == [352, 12, 8, 269]  # Seed 7: the second fake instruction.
 
     connection, child = multiprocessing.Pipe()
     connection.send(("render", None))

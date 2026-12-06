@@ -64,8 +64,9 @@ FAKE_TOKEN_CACHE = {"go left": np.array([352, 646]), "go to the right": np.array
 
 
 class FakeInstructionEnv(FakePixelEnv):
-    """FakePixelEnv whose episodes alternate between FAKE_INSTRUCTIONS (starting at the seed's), rewarding closeness to
-    the instruction's goal, like multi_object_fetch's Multicolor tasks (instruction set at every reset)."""
+    """FakePixelEnv whose episodes alternate between FAKE_INSTRUCTIONS, rewarding closeness to the instruction's goal,
+    like multi_object_fetch's Multicolor tasks (instruction set at every reset). The seed picks the first instruction;
+    neighboring VectorEnv workers (seeds seed + 1000 * index) start with different ones."""
 
     def __init__(self, **kwargs) -> None:
         super().__init__(**kwargs)
@@ -73,8 +74,8 @@ class FakeInstructionEnv(FakePixelEnv):
         self.instruction = "go left"
 
     def reset(self):
-        names = list(FAKE_INSTRUCTIONS)
-        self.instruction = names[((self.seed_value or 0) + self.num_resets) % len(names)]
+        names, seed = list(FAKE_INSTRUCTIONS), self.seed_value or 0
+        self.instruction = names[(seed + seed // 1000 + self.num_resets) % len(names)]
         self.num_resets += 1
         return super().reset()
 
@@ -128,7 +129,7 @@ class FakeBatchEnv:
     """
 
     def __init__(self, num_envs: int = 2, episode_lengths=None, **env_kwargs):
-        self.envs = [make_fake_env(**env_kwargs) for _ in range(num_envs)]
+        self.envs = [make_fake_env(seed=index, **env_kwargs) for index in range(num_envs)]
         for index, env in enumerate(self.envs):
             env.unwrapped.marker = index * 50
             if episode_lengths is not None:
@@ -136,10 +137,14 @@ class FakeBatchEnv:
         self.num_envs = num_envs
         self.action_space = self.envs[0].action_space
         self.max_episode_steps = self.envs[0].max_episode_steps
+        self.instruction_ids = None
         self.closed = False
 
     def reset(self):
-        return torch.stack([env.reset() for env in self.envs])
+        obs = torch.stack([env.reset() for env in self.envs])
+        if hasattr(self.envs[0], "instruction_ids"):
+            self.instruction_ids = torch.stack([torch.from_numpy(env.instruction_ids) for env in self.envs])
+        return obs
 
     def step(self, actions):
         obs, rewards, dones, infos = zip(*[env.step(action) for env, action in zip(self.envs, actions)])

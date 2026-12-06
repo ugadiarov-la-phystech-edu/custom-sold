@@ -4,8 +4,9 @@
                                                         [--episode-length N] [--sample-episodes N] [--seed S]
 
 BUFFER_DIR holds obs.dat (uint8, [capacity, 3, side, side]), action.dat (float32, [capacity, action_dim]) and
-reward.dat (float32, [capacity]) as written by sold.data.ring_buffer.RingBufferDataset; the shapes are inferred from
-the file sizes. Episodes start at the rows with a NaN action (reset entries) and run to the next start, circularly.
+reward.dat (float32, [capacity]) as written by sold.data.ring_buffer.RingBufferDataset, and for runs with static
+instructions instruction.dat (int64, [capacity, max_length]); the shapes are inferred from the file sizes. Episodes
+start at the rows with a NaN action (reset entries) and run to the next start, circularly.
 When the ring has wrapped and the capacity is not a multiple of the episode length, one gap also holds the seam: the
 partially overwritten old data between the newest episode's end (tail) and the oldest surviving start (head). It is
 the one gap whose length differs from the others, cross-checked against the frame content (consecutive frames of an
@@ -26,12 +27,14 @@ import sys
 import torch
 
 KEYS = ("obs", "action", "reward")
-DTYPES = {"obs": np.uint8, "action": np.float32, "reward": np.float32}
+OPTIONAL_KEYS = ("instruction",)  # Written by runs with static instructions.
+DTYPES = {"obs": np.uint8, "action": np.float32, "reward": np.float32, "instruction": np.int64}
 
 
 def open_memmaps(buffer_dir: str, capacity: int) -> dict[str, np.memmap]:
-    """Read-only memmaps of the three fields, with shapes inferred from the file sizes."""
-    sizes = {key: os.path.getsize(os.path.join(buffer_dir, f"{key}.dat")) for key in KEYS}
+    """Read-only memmaps of the fields, with shapes inferred from the file sizes."""
+    keys = KEYS + tuple(key for key in OPTIONAL_KEYS if os.path.exists(os.path.join(buffer_dir, f"{key}.dat")))
+    sizes = {key: os.path.getsize(os.path.join(buffer_dir, f"{key}.dat")) for key in keys}
     for key, size in sizes.items():
         if size == 0 or size % capacity:
             raise ValueError(f"{key}.dat has {size} bytes, not a positive multiple of the capacity {capacity}.")
@@ -45,9 +48,13 @@ def open_memmaps(buffer_dir: str, capacity: int) -> dict[str, np.memmap]:
         "action": (capacity, sizes["action"] // capacity // 4),
         "reward": (capacity,),
     }
+    if "instruction" in sizes:
+        if sizes["instruction"] % (8 * capacity):
+            raise ValueError("instruction.dat size does not match int64 rows.")
+        shapes["instruction"] = (capacity, sizes["instruction"] // capacity // 8)
     return {
         key: np.memmap(os.path.join(buffer_dir, f"{key}.dat"), dtype=DTYPES[key], mode="r", shape=shapes[key])
-        for key in KEYS
+        for key in keys
     }
 
 
@@ -86,7 +93,7 @@ def rebuild(memmaps: dict[str, np.memmap], capacity: int, episode_length: int | 
     seam_rows = np.arange(tail, tail + seam_length) % capacity
     is_full = bool(seam_length == 0 or np.any(action[seam_rows] != 0) or np.any(reward[seam_rows] != 0))
 
-    episode = {key: [torch.from_numpy(np.array(memmaps[key][0]))] for key in KEYS}  # One fake step from row 0.
+    episode = {key: [torch.from_numpy(np.array(memmaps[key][0]))] for key in memmaps}  # One fake step from row 0.
     info = EpisodeDatasetInfo(
         fields=Fields.from_episode(episode),
         num_episodes=len(boundaries),

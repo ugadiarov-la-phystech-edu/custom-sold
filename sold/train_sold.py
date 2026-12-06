@@ -470,9 +470,17 @@ class SOLDModule(OnlineModule):
     def compute_lambda_returns(self, rewards: torch.Tensor, values: torch.Tensor) -> torch.Tensor:
         return rl.returns.lambda_returns(rewards, values, self.discount_factor, self.return_lambda)
 
-    def select_action(self, observation: torch.Tensor, is_first: bool = False, mode: str = "train") -> torch.Tensor:
+    def select_action(
+        self,
+        observation: torch.Tensor,
+        is_first: bool = False,
+        mode: str = "train",
+        instruction: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         if mode not in ("train", "eval", "random"):
             raise ValueError(f"Invalid mode: {mode}")
+        if instruction is not None:
+            raise ValueError("The environment gives instructions, but the model was built without language.")
         observation = observation / 255.0  # (num_envs, 3, height, width)
         num_envs = observation.shape[0]
 
