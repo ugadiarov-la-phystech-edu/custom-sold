@@ -9,7 +9,15 @@ import torch
 import torch.distributions as D
 import torch.nn as nn
 
-LANGUAGE_SETTINGS = {"max_length", "embed_dim", "vocab_size", "num_layers", "grounding_layers"}
+LANGUAGE_SETTINGS = {
+    "max_length",
+    "embed_dim",
+    "vocab_size",
+    "num_layers",
+    "grounding_layers",
+    "embeddings",
+    "cache_path",
+}
 
 
 class RMSNorm(nn.Module):
@@ -47,8 +55,9 @@ class Predictor(nn.Module):
 
         attention_mask and positional_encoding are factories (e.g. classes in modeling.attention_mask and
         modeling.positional_encoding) for the slot aggregation transformer. language: the settings with which the
-        predictions read a static instruction (forward's instruction): max_length and, optionally, embed_dim,
-        vocab_size and num_layers of the InstructionEncoder and grounding_layers of the TextSlotCrossAttention.
+        predictions read a static instruction (forward's instruction): max_length and, optionally, embeddings
+        ("learned" or "t5"), cache_path, embed_dim, vocab_size and num_layers of the InstructionEncoder and
+        grounding_layers of the TextSlotCrossAttention.
         """
         super().__init__()
         self.instruction_encoder: InstructionEncoder | None = None

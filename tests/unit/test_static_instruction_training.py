@@ -25,7 +25,7 @@ def _env(num_envs=1, max_length=4):
 
 
 def _sold(env=None, **overrides):
-    return make_tiny_sold(env if env is not None else _env(), language=LANGUAGE, **overrides)
+    return make_tiny_sold(env if env is not None else _env(), **({"language": LANGUAGE} | overrides))
 
 
 def _batch(sold, device="cpu"):
@@ -322,3 +322,44 @@ def test_cuda_graph_action_selection_with_instructions_equals_eager():
     for actual, reference in zip(_episodes_of_actions(graphed, obs, "eval", 3), expected):
         assert torch.allclose(actual, reference, atol=1e-4)
     assert counters["inductor"]["cudagraph_skips"] == 0
+
+
+# ---------------------------------------------------------------------------------- frozen T5 embeddings
+@pytest.fixture
+def t5_language(tmp_path):
+    return LANGUAGE | {"embeddings": "t5", "cache_path": str(fakes.write_fake_t5_cache(tmp_path / "embeds.pkl"))}
+
+
+def test_training_with_t5_embeddings(t5_language):
+    sold = _sold(language=t5_language)
+    losses, gradients = _steps(sold, 2)
+    assert all(torch.isfinite(value).all() for step in losses for value in step.values())
+    assert gradients["reward_predictor.instruction_encoder.projection.weight"].abs().sum() > 0
+
+
+def test_compiled_stages_with_t5_embeddings_train_like_eager_ones(t5_language, monkeypatch, aot_eager):
+    torch.manual_seed(0)
+    eager = _sold(language=t5_language)
+    torch.manual_seed(0)
+    compiled = _sold(language=t5_language)
+    compiled.compile_stages("default")
+    monkeypatch.setattr(torch._dynamo.config, "error_on_recompile", True)
+    _assert_same_training(_steps(compiled, 3), _steps(eager, 3))
+
+
+def test_checkpoints_with_t5_embeddings_rebuild_them_from_the_cache(t5_language, tmp_path):
+    from sold.train_sold import SOLDModule
+
+    sold = _sold(language=t5_language)
+    logger = fit_sold(sold, tmp_path / "run")
+    checkpoint = sorted((Path(logger.log_dir) / "checkpoints").glob("*.ckpt"))[-1]
+    state = torch.load(checkpoint, weights_only=False)["state_dict"]
+    assert not any("sentence_vectors" in key or "sentence_ids" in key for key in state)
+    loaded = SOLDModule.load(checkpoint, env=_env())
+    assert loaded.language == t5_language
+    assert torch.equal(
+        loaded.critic.instruction_encoder.sentence_vectors, sold.critic.instruction_encoder.sentence_vectors
+    )
+    sold.load_state_dict(state)  # The checkpoint's weights, not the ones after the last update.
+    slots = torch.randn(2, 3, sold.autoencoder.num_slots, sold.autoencoder.slot_dim)
+    assert torch.allclose(loaded.critic(slots, instruction=IDS).mean, sold.critic(slots, instruction=IDS).mean)

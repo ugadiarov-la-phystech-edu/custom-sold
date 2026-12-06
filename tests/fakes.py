@@ -63,6 +63,25 @@ FAKE_INSTRUCTIONS = {"go left": -0.5, "go to the right": 0.5}
 FAKE_TOKEN_CACHE = {"go left": np.array([352, 646]), "go to the right": np.array([352, 12, 8, 269]), "<pad>": 0}
 
 
+def write_fake_t5_cache(path, dim: int = 6):
+    """An embeds.pkl like multi_object_fetch's: FAKE_TOKEN_CACHE, a longer sentence, and per-id vectors (num_ids, dim)
+    whose entries encode (sentence index, position, feature) so that every row differs."""
+    import pickle
+
+    token_cache = FAKE_TOKEN_CACHE | {
+        "go to the left of the red object": np.array([352, 12, 8, 646, 13, 8, 1131, 3735])
+    }
+    embed_cache = {"<pad>": np.zeros(dim, np.float32)}
+    for index, (sentence, ids) in enumerate(item for item in token_cache.items() if item[0] != "<pad>"):
+        length = np.atleast_1d(ids).size
+        embed_cache[sentence] = (100 * index + 10 * np.arange(length)[:, None] + np.arange(dim)[None, :] + 1).astype(
+            np.float32
+        )
+    with open(path, "wb") as file:
+        pickle.dump((token_cache, embed_cache, {}), file)
+    return path
+
+
 class FakeInstructionEnv(FakePixelEnv):
     """FakePixelEnv whose episodes alternate between FAKE_INSTRUCTIONS, rewarding closeness to the instruction's goal,
     like multi_object_fetch's Multicolor tasks (instruction set at every reset). The seed picks the first instruction;

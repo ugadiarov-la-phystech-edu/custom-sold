@@ -54,7 +54,9 @@ model:
   finetune_autoencoder: False  # Whether to finetune the autoencoder model.
   # For environments with a static instruction (their config's instruction): the settings with which the reward
   # predictor, actor and critic read it (S5a: the words attend over each step's slots), e.g. {max_length:
-  # ${model.env.instruction.max_length}, embed_dim: 32, num_layers: 1, grounding_layers: 1}; null: none.
+  # ${model.env.instruction.max_length}, embed_dim: 32, num_layers: 1, grounding_layers: 1}; null: none. With
+  # embeddings: t5, the words are the frozen T5-small outputs cached by multi_object_fetch, not learned embeddings
+  # (embed_dim and vocab_size then do not apply; a cache_path must also be the environment's instruction.cache_path).
   language: null
 
   num_context: 3  # exact or [min, max] number of context frames given to the model during dynamics learning and latent imagination.

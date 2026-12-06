@@ -1,10 +1,12 @@
 """modeling/sold/language.py and grounding.py: the instruction encoder and text-as-query grounding (S5a)."""
 
+import pickle
 import pytest
 from sold.modeling.sold.grounding import GroundingBlock, TextSlotCrossAttention
 from sold.modeling.sold.language import InstructionEncoder, key_padding
 from sold.modeling.sold.prediction import GaussianPredictor, Predictor, ScalarPredictor, TwoHotPredictor
 from sold.utils.visualizations import get_attention_weights, get_grounding_weights, visualize_grounding
+from tests import fakes
 import torch
 
 INSTRUCTIONS = torch.tensor([[352, 646, 0, 0], [352, 12, 8, 269]])
@@ -256,3 +258,69 @@ def test_grounding_figure_shows_each_words_attention_over_the_slots():
     assert torch.allclose(weights.sum(-1), torch.ones(4, 2))
     figure = visualize_grounding(weights, torch.rand(4, 3, 3, 10, 10), cell_size=5)
     assert figure.shape == (3, 3 * 5 + 2 * 2, 4 * (4 * 5 + 2) + 2) and 0 <= figure.min() and figure.max() <= 1
+
+
+# ---------------------------------------------------------------------------------- frozen T5 embeddings
+@pytest.fixture
+def t5_cache(tmp_path):
+    return str(fakes.write_fake_t5_cache(tmp_path / "embeds.pkl"))
+
+
+def test_t5_embeddings_are_the_cached_encoder_outputs(t5_cache):
+    encoder = _encoder(embeddings="t5", cache_path=t5_cache)
+    vectors = encoder.embed(INSTRUCTIONS)
+    assert vectors.shape == (2, 4, 6) and vectors[0, :2, 0].tolist() == [1, 11] and not vectors[0, 2:].any()
+    assert vectors[1, :, 0].tolist() == [101, 111, 121, 131]
+    words, padding = encoder(INSTRUCTIONS)
+    assert (
+        words.shape == (2, 4, 8) and torch.isfinite(words).all() and padding[0].tolist() == [False, False, True, True]
+    )
+
+
+def test_t5_embeddings_are_frozen_and_not_in_checkpoints(t5_cache):
+    encoder = _encoder(embeddings="t5", cache_path=t5_cache)
+    assert encoder.embedding is None and not any(isinstance(m, torch.nn.Embedding) for m in encoder.modules())
+    assert not {"sentence_ids", "sentence_vectors"} & set(encoder.state_dict())
+    encoder(INSTRUCTIONS)[0].sum().backward()
+    assert encoder.projection.weight.grad.abs().sum() > 0 and encoder.sentence_vectors.grad is None
+
+
+def test_t5_embeddings_need_a_cached_instruction(t5_cache):
+    with pytest.raises(ValueError, match=r"The instruction \[352, 7, 0, 0\] is not among the cached T5 sentences"):
+        _encoder(embeddings="t5", cache_path=t5_cache)(torch.tensor([[352, 646, 0, 0], [352, 7, 0, 0]]))
+
+
+def test_t5_embeddings_compile_without_graph_breaks(t5_cache, aot_eager):
+    encoder = _encoder(embeddings="t5", cache_path=t5_cache)
+    compiled = torch.compile(lambda ids: encoder(ids)[0], fullgraph=True)
+    assert torch.allclose(compiled(INSTRUCTIONS), encoder(INSTRUCTIONS)[0], atol=1e-5)
+    unknown = compiled(torch.tensor([[352, 646, 0, 0], [352, 7, 0, 0]]))  # Compiled code cannot raise: NaN instead.
+    assert torch.isfinite(unknown[0]).all() and torch.isnan(unknown[1]).all()
+
+
+def test_t5_checkpoints_must_match_the_cache(t5_cache, tmp_path):
+    state = _encoder(embeddings="t5", cache_path=t5_cache).state_dict()
+    assert "table_checksum" in state
+    _encoder(embeddings="t5", cache_path=t5_cache).load_state_dict(state)
+    other = fakes.write_fake_t5_cache(tmp_path / "other.pkl")
+    with open(other, "rb") as file:
+        caches = pickle.load(file)
+    caches[1]["go left"] = caches[1]["go left"] + 1  # The same sentences, other vectors.
+    with open(other, "wb") as file:
+        pickle.dump(caches, file)
+    with pytest.raises(ValueError, match="T5 cache differs from the one the checkpoint was trained with"):
+        _encoder(embeddings="t5", cache_path=str(other)).load_state_dict(state)
+    _encoder().load_state_dict(_encoder().state_dict())  # Learned embeddings have no table.
+
+
+def test_unknown_embeddings_are_rejected():
+    with pytest.raises(ValueError, match="Unknown embeddings 'bert'"):
+        _encoder(embeddings="bert")
+
+
+def test_predictor_with_t5_embeddings_reads_the_instruction(t5_cache):
+    predictor = _predictor(language=LANGUAGE | {"embeddings": "t5", "cache_path": t5_cache})
+    slots = torch.randn(2, 4, 3, 4)
+    assert not torch.allclose(
+        predictor(slots, instruction=INSTRUCTIONS), predictor(slots, instruction=INSTRUCTIONS.flip(0))
+    )
