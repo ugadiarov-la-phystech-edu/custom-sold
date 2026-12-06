@@ -171,6 +171,7 @@ class OnlineModule(nn.Module, ABC):
         self.progress = ProgressBar(max_steps)
         self.last_timings_log = (time.perf_counter(), 0)
         self.eval_next = False
+        self.eval_due_step = 0  # The step the pending evaluation was due at.
         self.after_eval = False  # Visualize the next update (set by eval_loop).
 
     @property
@@ -273,30 +274,31 @@ class OnlineModule(nn.Module, ABC):
     @torch.no_grad()
     def collect_step(self) -> None:
         """One step of every environment with an episode in progress, stored in the replay buffer (each environment's
-        episode separately). Environments whose episode has ended wait for the others before all restart."""
+        episode separately). An environment whose episode has ended starts a new one first, unless an evaluation is
+        due: then it waits for the others to end theirs, and the evaluation runs once no episode is in progress (so
+        that checkpoints hold no partial episode), before every environment starts a new episode."""
         next_eval_step = -(-self.num_steps // self.eval_freq) * self.eval_freq  # The first multiple from num_steps.
-        if next_eval_step < self.num_steps + self.num_envs:
-            self.eval_next = True
+        if next_eval_step < self.num_steps + self.num_envs and not self.eval_next:
+            self.eval_next, self.eval_due_step = True, next_eval_step
 
         if self.runner.all_done:
             self.num_episodes += self.num_envs
             if self.eval_next:
+                if skipped := (self.num_steps - self.eval_due_step) // self.eval_freq:
+                    logger.warning(
+                        "The evaluation due at step %d runs at step %d, once every episode has ended: %d later "
+                        "evaluation(s) are skipped (raise eval_freq or lower max_episode_steps).",
+                        self.eval_due_step,
+                        self.num_steps,
+                        skipped,
+                    )
                 with self.timings.measure("eval/total"):
                     self.eval_loop()
-
-            # Reset the environments and store the initial observations.
-            self.log("train/buffer_size", self.replay_buffer.num_timesteps)
-            self.log("train/skipped_episodes", self.replay_buffer.info.num_skipped_episodes)
-            if self.finished_returns:
-                self.log("train/episode_return", torch.stack(self.finished_returns).mean())
-                self.finished_returns = []
-            obs = self.runner.reset()
-            with self.timings.measure("replay_buffer/add_step"):
-                for env_index, env_obs in enumerate(obs):
-                    first = {"obs": env_obs, "action": self._nan_action(), "reward": torch.tensor(float("nan"))}
-                    self.replay_buffer.add_step(first, stream=env_index)
-            self.log("train/num_episodes", self.num_episodes)
-            self.log("train/num_steps", self.num_steps)
+            self.start_episodes(list(range(self.num_envs)))
+        elif not self.eval_next and self.runner.done.any():
+            ended = self.runner.done.nonzero().flatten().tolist()
+            self.num_episodes += len(ended)
+            self.start_episodes(ended)
 
         # Select actions, step the environments, and store the resulting experience.
         mode = "train" if self.num_steps >= self.num_seed else "random"
@@ -308,6 +310,28 @@ class OnlineModule(nn.Module, ABC):
                 if done:
                     self.finished_returns.append(self.replay_buffer.last_episode_return)
         self.num_steps += len(indices)
+
+    def start_episodes(self, indices: list[int]) -> None:
+        """Reset the environments indices and store their first observations. When all restart (as in lockstep) or
+        num_envs episodes have ended since, first log the training episodes' statistics: about as often as rounds of
+        num_envs episodes did, rather than at every restart of one environment."""
+        every = len(indices) == self.num_envs
+        log = every or len(self.finished_returns) >= self.num_envs
+        if log:
+            self.log("train/buffer_size", self.replay_buffer.num_timesteps)
+            self.log("train/skipped_episodes", self.replay_buffer.info.num_skipped_episodes)
+            if self.finished_returns:  # The episodes that ended since the last log.
+                self.log("train/episode_return", torch.stack(self.finished_returns).mean())
+                self.finished_returns = []
+        obs = self.runner.reset(indices)
+        # Stores of first steps of some environments are timed apart from the (costlier) batch stores.
+        with self.timings.measure("replay_buffer/add_step" if every else "replay_buffer/add_first_step"):
+            for env_index, env_obs in zip(indices, obs):
+                first = {"obs": env_obs, "action": self._nan_action(), "reward": torch.tensor(float("nan"))}
+                self.replay_buffer.add_step(first, stream=env_index)
+        if log:
+            self.log("train/num_episodes", self.num_episodes)
+            self.log("train/num_steps", self.num_steps)
 
     def update(self, num_updates: int | None = None) -> None:
         """A round of gradient updates on replay-buffer batches (num_updates of them), then the round's metrics."""

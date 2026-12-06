@@ -613,6 +613,126 @@ def test_checkpoints_resume_with_another_number_of_environments(tmp_path):
     assert single.num_steps == 44 and single.num_episodes >= 3  # Rounds of 5 steps from step 24.
 
 
+# ----------------------------------------------------------------------- independent episode ends
+def _stored_episodes(buffer):
+    """Each stored episode's environment marker and steps (from the fake observations' green and blue channels)."""
+    obs = buffer.ring_buffer["obs"]
+    return [
+        (
+            set(obs[start:end, 1].reshape(end - start, -1).max(1)),
+            list(obs[start:end, 2].reshape(end - start, -1).max(1) // 20),
+        )
+        for start, end in buffer.episode_boundaries
+    ]
+
+
+@pytest.fixture(scope="module")
+def staggered(tmp_path_factory):
+    """Two environments with episodes of 4 and 8 steps (5 and 9 observations, both at least sequence_length=5)."""
+    tmp_path = tmp_path_factory.mktemp("staggered")
+    evaluations = []
+    # A copy of the buffer per checkpoint: the live buffer goes on growing after it.
+    sold = make_tiny_sold(fakes.FakeBatchEnv(2, episode_lengths=[4, 8]), max_steps=40, save_replay_buffer=True)
+    eval_loop = sold.eval_loop
+
+    def recording_eval_loop():
+        evaluations.append((sold.num_steps, sold.runner.all_done, dict(sold.replay_buffer.current_episodes)))
+        eval_loop()
+
+    sold.eval_loop = recording_eval_loop
+    logger = fit_sold(sold, tmp_path)
+    return sold, Path(logger.log_dir), evaluations
+
+
+def test_fit_restarts_each_environment_when_its_episode_ends(staggered):
+    """Environment 0 restarts at steps 8 and 36 while environment 1 goes on; a reset of both follows at 16 (both end
+    together) and at 28 (after the evaluation due at 20 waited for both episodes to end). Steps count each environment
+    stepped: 2 per step, 1 while only environment 1 finishes its episode before the evaluation (24 to 28)."""
+    sold, log_dir, _ = staggered
+    assert sold.num_steps == 44 and sold.num_episodes == 6
+    records = read_metrics(log_dir)
+    # Logged when both restart, not when one does (at 8 and 36): as often as rounds of 2 episodes.
+    resets = [(r["step"], r["train/num_episodes"]) for r in records if "train/num_episodes" in r]
+    assert resets == [(0, 0), (16, 3), (28, 5)]
+    assert [r["step"] for r in records if "train/episode_return" in r] == [16, 28]  # Means of 3 and 2 returns.
+    keys = set().union(*records)
+    assert {"timing/replay_buffer/add_step_ms", "timing/replay_buffer/add_first_step_ms"} <= keys
+
+
+def test_fit_stores_each_environments_whole_episodes(staggered):
+    sold, _, _ = staggered
+    buffer = sold.replay_buffer
+    # Stored as they end: at steps 8, 16 (both), 24, 28, 36 and 44 (both, awaiting the reset that counts them).
+    assert buffer.episode_lengths == [5, 5, 9, 5, 9, 5, 5, 9] and buffer.info.num_skipped_episodes == 0
+    episodes = _stored_episodes(buffer)
+    assert [marker for marker, _ in episodes] == [{0}, {0}, {50}, {0}, {50}, {0}, {0}, {50}]
+    assert all(steps == list(range(len(steps))) for _, steps in episodes)  # Contiguous, from each reset on.
+    for start, end in buffer.episode_boundaries:  # Only each episode's first step has no action and reward.
+        assert (
+            np.isnan(buffer.ring_buffer["reward"][start])
+            and not np.isnan(buffer.ring_buffer["reward"][start + 1 : end]).any()
+        )
+        assert (
+            np.isnan(buffer.ring_buffer["action"][start]).all()
+            and not np.isnan(buffer.ring_buffer["action"][start + 1 : end]).any()
+        )
+
+
+def test_fit_evaluates_once_every_episode_has_ended(staggered):
+    _, log_dir, evaluations = staggered
+    assert evaluations == [(0, True, {}), (28, True, {})]  # Nothing in progress: no partial episode is lost.
+    checkpoints = sorted(path.name.split("-eval")[0] for path in (log_dir / "checkpoints").glob("*.ckpt"))
+    assert checkpoints == ["sold-steps=0-episode=0", "sold-steps=28-episode=5"]
+
+
+def test_fit_resumes_the_checkpoint_of_staggered_episodes(staggered, tmp_path):
+    _, log_dir, _ = staggered
+    checkpoint = sorted((log_dir / "checkpoints").glob("sold-steps=28*.ckpt"))[0]
+    resumed = make_tiny_sold(fakes.FakeBatchEnv(2, episode_lengths=[4, 8]), max_steps=40)
+    fit_sold(resumed, tmp_path, checkpoint=checkpoint)
+    # Rounds of updates now start at step 28: collection stops at 40 instead of 44.
+    assert resumed.num_steps == 40 and resumed.num_episodes == 6
+    assert resumed.replay_buffer.episode_lengths == [5, 5, 9, 5, 9, 5]
+
+
+def test_fit_skips_short_episodes_of_some_environments(tmp_path):
+    """Episodes of 3 and 2 steps (4 and 3 observations) are too short for sequence_length=5; those of 8 are kept."""
+    with pytest.warns(UserWarning, match="not stored"):
+        sold, logger = _fit(tmp_path, env=fakes.FakeBatchEnv(3, episode_lengths=[3, 8, 2]), max_steps=40)
+    buffer = sold.replay_buffer
+    assert [marker for marker, _ in _stored_episodes(buffer)] == [
+        {50}
+    ] * buffer.num_episodes and buffer.num_episodes >= 2
+    finished = buffer.num_episodes + buffer.info.num_skipped_episodes
+    assert sold.num_episodes <= finished <= sold.num_episodes + 3  # Episodes that ended at the last step await a reset.
+    assert buffer.info.num_skipped_episodes > 2 * buffer.num_episodes  # Environments 0 and 2 restart far more often.
+    assert any("train/dynamics_loss" in record for record in read_metrics(logger.log_dir))
+
+
+def test_fit_with_every_environments_episodes_too_short_stores_and_learns_nothing(tmp_path):
+    with pytest.warns(UserWarning, match="not stored"):
+        sold, logger = _fit(tmp_path, env=fakes.FakeBatchEnv(2, episode_lengths=[2, 3]), max_steps=30)
+    assert sold.replay_buffer.num_episodes == 0 and sold.replay_buffer.info.num_skipped_episodes >= 10
+    assert sold.num_steps >= 30 and not any("train/dynamics_loss" in record for record in read_metrics(logger.log_dir))
+
+
+def test_fit_warns_when_waiting_for_the_episodes_to_end_skips_an_evaluation(tmp_path, caplog):
+    """Evaluation is due at step 4, when environment 0's 2-step episode ends; environment 1 ends its 8-step episode at
+    step 10, past the next multiple of eval_freq=4 (8)."""
+    with caplog.at_level(logging.WARNING, logger="sold.utils.training"):
+        sold, logger = _fit(tmp_path, env=fakes.FakeBatchEnv(2, episode_lengths=[2, 8]), eval_freq=4, max_steps=20)
+    assert "The evaluation due at step 4 runs at step 10, once every episode has ended: 1 later" in caplog.text
+    evaluations = [r["step"] for r in read_metrics(logger.log_dir) if "eval/episode_return" in r]
+    assert evaluations[:2] == [0, 10]
+
+
+def test_fit_with_episodes_of_one_step(tmp_path):
+    with pytest.warns(UserWarning, match="not stored"):
+        sold, _ = _fit(tmp_path, env=fakes.FakeBatchEnv(2, episode_lengths=[1, 8]), max_steps=20)
+    assert all(marker == {50} for marker, _ in _stored_episodes(sold.replay_buffer))
+    assert sold.replay_buffer.num_episodes >= 1 and sold.replay_buffer.info.num_skipped_episodes >= 8
+
+
 # ----------------------------------------------------------------------------- checkpoints
 def test_load_counters(tiny_sold):
     tiny_sold.load_counters({"num_steps": 300, "num_episodes": 12})

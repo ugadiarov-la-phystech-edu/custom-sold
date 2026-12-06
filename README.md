@@ -106,9 +106,15 @@ By default 8 environments are stepped in parallel, each in its own process, with
 ```bash
 python train_sold.py preset=push_red num_envs=1
 ```
-The number of updates per environment step stays the same, so runs remain comparable. The environments' episodes must
-end together (multi_object_fetch episodes always last `max_episode_steps`). Evaluation runs at the first episode end after
-each `eval_freq` env steps, which with N environments can be up to `N * max_episode_steps` later.
+The number of updates per environment step stays the same, so runs remain comparable. Each environment ends its
+episodes on its own (e.g. multi_object_fetch's Stack tasks end early when a block falls) and starts a new one at once;
+step counts count only the environments stepped, and the episode statistics (`train/episode_return`, ...) are logged
+once N episodes have ended. When an evaluation is due (every `eval_freq` env steps), the environments finish their
+episodes first, waiting for each other, so that the evaluation and its checkpoint come with no episode in progress:
+with N environments, up to about `N * max_episode_steps` env steps later (a warning tells when that skips an
+evaluation). Evaluation plays rounds of N episodes, each environment starting its next one as soon as its last ends.
+Episodes too short for one training sequence (`model.imagination_horizon` plus the largest `model.num_context`
+observations) are not stored in the replay buffer (`train/skipped_episodes` counts them), but their returns are logged.
 
 
 <details>
