@@ -52,6 +52,10 @@ model:
   actor_entropy_loss_weight: 0.0003
   actor_gradients: "dynamics"  # Use "dynamics" or "reinforce" gradients for the actor.
   finetune_autoencoder: False  # Whether to finetune the autoencoder model.
+  # For environments with a static instruction (their config's instruction): the settings with which the reward
+  # predictor, actor and critic read it (S5a: the words attend over each step's slots), e.g. {max_length:
+  # ${model.env.instruction.max_length}, embed_dim: 32, num_layers: 1, grounding_layers: 1}; null: none.
+  language: null
 
   num_context: 3  # exact or [min, max] number of context frames given to the model during dynamics learning and latent imagination.
   imagination_horizon: 15  # Number of frames to predict in imagination.

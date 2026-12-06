@@ -1,0 +1,7 @@
+# Like reach_multicolor, for multi_object_fetch PickMulticolor, with PickRed's 50-step episodes (the environment's own
+# limit is 100 agent steps).
+defaults:
+  - reach_multicolor
+  - _self_
+
+name: PickMulticolor_0to4Distractors_Dense-v1

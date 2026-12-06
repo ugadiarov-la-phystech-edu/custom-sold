@@ -109,3 +109,36 @@ def test_vector_env_of_real_environments():
         assert torch.equal(again.reset(), first)  # The seed makes the workers' scenes reproducible.
     finally:
         again.close()
+
+
+def test_sold_trains_on_multicolor_with_static_instructions(tmp_path):
+    pytest.importorskip("multi_object_fetch.language")
+    from tests.conftest import fit_sold, make_tiny_savi, make_tiny_sold
+
+    env = envs.make_env(
+        "mof", "ReachMulticolor_0to4Distractors_Dense-v1", (16, 16), 8, 2, instruction={"max_length": 8}
+    )
+    sold = make_tiny_sold(
+        env, autoencoder=make_tiny_savi(action_dim=env.action_space.shape[0]), language={"max_length": 8}, max_steps=20
+    )
+    try:
+        fit_sold(sold, tmp_path)
+    finally:
+        env.close()
+    stored = sold.replay_buffer.ring_buffer["instruction"][: sold.replay_buffer.num_timesteps]
+    assert sold.num_steps == 20 and (stored[:, 0] > 0).all()  # Every stored step has its episode's instruction.
+
+
+@pytest.mark.parametrize("task", ["ReachMulticolor", "PushMulticolor", "PickMulticolor"])
+def test_multicolor_episodes_last_50_agent_steps(task):
+    """Unlike ReachRed (pitfall #9), Multicolor Reach's own limit is 100 simulator steps; Push/Pick's 200 are cut."""
+    env = envs.make_env("mof", f"{task}_0to0Distractors_Dense-v1", (16, 16), 50, 2)
+    try:
+        env.reset()
+        steps, done = 0, False
+        while not done:
+            _, _, done, _ = env.step(torch.zeros(env.action_space.shape))
+            steps += 1
+    finally:
+        env.close()
+    assert steps == 50

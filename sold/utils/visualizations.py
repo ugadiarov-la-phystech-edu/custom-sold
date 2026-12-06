@@ -5,6 +5,7 @@ import numpy as np
 from PIL import ImageDraw
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import torchvision
 from torchvision.transforms.functional import rgb_to_grayscale
 
@@ -181,6 +182,42 @@ def get_attention_weights(
     return output_attention / output_attention.max()
 
 
+@torch.no_grad()
+def get_grounding_weights(model: nn.Module, slots: torch.Tensor, instruction: torch.Tensor) -> torch.Tensor:
+    """The word-to-slot attention of a predictor with language (modeling.sold.grounding, its last block).
+
+    Args:
+        model (nn.Module): A predictor built with language (see modeling.sold.prediction).
+        slots (torch.Tensor): Slot history of shape (1, sequence_length, num_slots, slot_dim).
+        instruction (torch.Tensor): The static instruction's ids, (1, max_length).
+
+    Returns:
+        torch.Tensor: Weights of shape (sequence_length, number of words, num_slots + 1), the null token last.
+    """
+    words, padding = model.instruction_encoder(instruction)
+    transformer = model.slot_aggregation_transformer
+    _, weights = transformer.grounding(transformer.slot_projection(slots), words, padding, return_attention=True)
+    return weights[0][:, ~padding[0]]
+
+
+def visualize_grounding(weights: torch.Tensor, slot_images: torch.Tensor, cell_size: int = 16) -> torch.Tensor:
+    """Per time step, the words' attention (rows) over the slots and the null token (columns, plasma colormap), under
+    a row of the slots' images (the null token's column left black).
+
+    weights: (sequence_length, num_words, num_slots + 1); slot_images: (sequence_length, num_slots, 3, height, width).
+    """
+    sequence_length, _, num_keys = weights.shape
+    colors = torch.from_numpy(mpl.colormaps["plasma"](weights.float().cpu().numpy())[..., :3]).float()
+    heatmaps = colors.permute(0, 3, 1, 2).repeat_interleave(cell_size, 2).repeat_interleave(cell_size, 3)
+    thumbnails = F.interpolate(
+        slot_images.flatten(0, 1).float().cpu(), size=(cell_size, cell_size), mode="bilinear", antialias=True
+    )
+    thumbnails = thumbnails.reshape(sequence_length, num_keys - 1, 3, cell_size, cell_size)
+    thumbnails = torch.cat((thumbnails, torch.zeros_like(thumbnails[:, :1])), dim=1).clamp(0, 1)
+    header = thumbnails.permute(0, 2, 3, 1, 4).reshape(sequence_length, 3, cell_size, num_keys * cell_size)
+    return make_grid(torch.cat((header, heatmaps), dim=2), num_columns=sequence_length)
+
+
 def get_output_attention_images(attention_weights, rgbs, masks):
     cmap = mpl.colormaps["plasma"]
 
@@ -281,6 +318,10 @@ def reward_figures(
             reconstruction["rgbs"][0],
             reconstruction["masks"][0],
         )
+        if instruction is not None:  # Which slots the instruction's words read.
+            weights = get_grounding_weights(reward_predictor, reconstruction["slots"][0:1], instruction)
+            slot_images = reconstruction["rgbs"][0] * reconstruction["masks"][0]
+            figures["reward_predictor_grounding"] = visualize_grounding(weights, slot_images)
     return figures
 
 
