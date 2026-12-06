@@ -18,6 +18,7 @@
 #   REMOTE_CONDA_SH=/path/to/conda.sh   # sourced before activating REMOTE_CONDA_ENV
 #   REMOTE_CONDA_ENV=mof-text
 #   REMOTE_THREADS=4                    # OMP/MKL threads
+#   REMOTE_GPU=7                        # optional CUDA_VISIBLE_DEVICES
 #   SOLD_RUN_CHECKPOINTS=/remote/folder # optional, for tests/golden/test_run_checkpoints.py
 
 set -euo pipefail
@@ -74,5 +75,6 @@ cd $REMOTE_DIR
 export OMP_NUM_THREADS=$REMOTE_THREADS MKL_NUM_THREADS=$REMOTE_THREADS PYTEST_ADDOPTS="-p no:cacheprovider"
 export MYPY_CACHE_DIR=$REMOTE_DIR.mypy_cache  # Survives the scratch directory's recreation.
 ${SOLD_RUN_CHECKPOINTS:+export SOLD_RUN_CHECKPOINTS=$SOLD_RUN_CHECKPOINTS}
+${REMOTE_GPU:+export CUDA_VISIBLE_DEVICES=$REMOTE_GPU}
 nice -n 10 $command $pytest_args
 EOF
