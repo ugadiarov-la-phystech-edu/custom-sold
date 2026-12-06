@@ -1,0 +1,17 @@
+# @package _global_
+# pick_red_frozen on PickMulticolor with the whole instruction from the first step, read by the heads through
+# text-as-query grounding (S5a); the PushRed SAVi (8 slots) stays frozen. Vision-only baseline:
+# model.env.instruction=null model.language=null (together: language.max_length
+# comes from the instruction) with another experiment name.
+defaults:
+  - pick_red_frozen
+  - override /environment@model.env: pick_multicolor
+
+experiment: pick_multicolor_4layers_savi8_s5a
+
+model:
+  language:
+    max_length: ${model.env.instruction.max_length}
+    embed_dim: 32
+    num_layers: 1
+    grounding_layers: 1

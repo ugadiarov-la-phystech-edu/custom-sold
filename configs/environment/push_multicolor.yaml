@@ -1,0 +1,7 @@
+# Like reach_multicolor, for multi_object_fetch PushMulticolor, with PushRed's 50-step episodes (the environment's own
+# limit is 100 agent steps).
+defaults:
+  - reach_multicolor
+  - _self_
+
+name: PushMulticolor_0to4Distractors_Dense-v1

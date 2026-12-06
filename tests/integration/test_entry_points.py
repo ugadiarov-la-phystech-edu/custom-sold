@@ -204,6 +204,32 @@ def test_train_sold_with_bfloat16_autocast(monkeypatch, tmp_path, savi_checkpoin
     assert losses and all(math.isfinite(loss) for loss in losses)
 
 
+def test_train_and_evaluate_sold_with_static_instructions(monkeypatch, tmp_path, savi_checkpoint):
+    instruction = {"+model.env.instruction": "{max_length:4}"}  # tests.fakes.make_fake_env: FakeInstructionEnv.
+    language = {"model.language": "{max_length:4,embed_dim:6,vocab_size:1000}"}
+    run_entry_point(monkeypatch, train_sold.train, sold_overrides(tmp_path, savi_checkpoint, **instruction, **language))
+    log_dir = tmp_path / "logs" / "version_0"
+    losses = [record["train/reward_loss"] for record in read_metrics(log_dir) if "train/reward_loss" in record]
+    assert losses and all(math.isfinite(loss) for loss in losses)
+    assert any(path.name.startswith("reward_predictor_grounding") for path in (log_dir / "images").iterdir())
+    checkpoint = _checkpoint_without_replay_buffer(tmp_path, tmp_path / "eval_input")
+    out = tmp_path / "eval"
+    monkeypatch.chdir(tmp_path)
+    run_entry_point(
+        monkeypatch,
+        evaluate_sold.evaluate,
+        [
+            f"hydra.run.dir={out}",
+            f"checkpoint_path='{checkpoint}'",
+            "eval_episodes=2",
+            "env.max_episode_steps=8",
+            "+env.instruction={max_length:4}",
+            *FAKE_ENV,
+        ],
+    )
+    assert len(json.loads(open(out / "metrics.jsonl").read())["episode_returns"]) == 2
+
+
 def test_train_sold_with_wandb(monkeypatch, tmp_path, savi_checkpoint):
     fake_wandb = fakes.install_fake_wandb(monkeypatch)
     precisions = []
@@ -219,6 +245,7 @@ def test_train_sold_with_wandb(monkeypatch, tmp_path, savi_checkpoint):
 
 def _checkpoint_without_replay_buffer(sold_run, tmp_path):
     """Copy of the newest checkpoint whose replay buffer folder is gone (bugs #4 and #6 make the other case fail)."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
     checkpoints_dir = sold_run / "logs" / "version_0" / "checkpoints"
     source = sorted(checkpoints_dir.glob("sold-steps=24*.ckpt"))[0]
     checkpoint = torch.load(source, weights_only=False)

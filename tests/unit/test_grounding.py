@@ -4,7 +4,7 @@ import pytest
 from sold.modeling.sold.grounding import GroundingBlock, TextSlotCrossAttention
 from sold.modeling.sold.language import InstructionEncoder, key_padding
 from sold.modeling.sold.prediction import GaussianPredictor, Predictor, ScalarPredictor, TwoHotPredictor
-from sold.utils.visualizations import get_attention_weights
+from sold.utils.visualizations import get_attention_weights, get_grounding_weights, visualize_grounding
 import torch
 
 INSTRUCTIONS = torch.tensor([[352, 646, 0, 0], [352, 12, 8, 269]])
@@ -247,3 +247,12 @@ def test_attention_weights_with_an_instruction():
     predictor = _predictor()
     weights = get_attention_weights(predictor, torch.randn(1, 4, 3, 4), INSTRUCTIONS[:1])
     assert weights.shape == (4, 3) and weights.max() == pytest.approx(1.0)
+
+
+def test_grounding_figure_shows_each_words_attention_over_the_slots():
+    predictor = _predictor()
+    weights = get_grounding_weights(predictor, torch.randn(1, 4, 3, 4), INSTRUCTIONS[:1])
+    assert weights.shape == (4, 2, 4)  # Steps, the instruction's two words, three slots and the null token.
+    assert torch.allclose(weights.sum(-1), torch.ones(4, 2))
+    figure = visualize_grounding(weights, torch.rand(4, 3, 3, 10, 10), cell_size=5)
+    assert figure.shape == (3, 3 * 5 + 2 * 2, 4 * (4 * 5 + 2) + 2) and 0 <= figure.min() and figure.max() <= 1

@@ -135,6 +135,25 @@ python evaluate_sold.py checkpoint_path=PATH_TO_CHECKPOINT(S)
 ```
 which will log performance metrics and visualizations for the given checkpoints.
 
+### Static text instructions
+In multi_object_fetch's Multicolor tasks the target's color changes every episode and is named only by the instruction
+(e.g. "reach the turquoise object"); they need the language package of
+[multi-object-fetch-with-text](https://github.com/AntoninaKOR/multi-object-fetch-with-text) (branch `dev-render-fix`).
+An environment config's `instruction: {max_length: L}` gives the agent the episode's whole instruction from the first
+step, as T5 token ids (`sold/envs/wrappers/instruction.py`); they are stored with every step in the replay buffer.
+With `model.language`, the reward predictor, actor and critic read it: in every head the instruction's words attend
+over each step's slots (and a null token), and the grounded words, averaged, join the step's output token
+(`sold/modeling/sold/grounding.py`). SAVi and the dynamics model stay vision-only.
+```bash
+python train_sold.py preset=reach_multicolor_s5a   # Also push_multicolor_s5a and pick_multicolor_s5a.
+# Vision-only baseline: switch off the instruction and the heads' language together, under its own experiment name.
+python train_sold.py preset=reach_multicolor_s5a model.env.instruction=null model.language=null \
+    experiment=reach_multicolor_4layers_savi7_vision
+python evaluate_sold.py environment@env=reach_multicolor checkpoint_path=PATH_TO_CHECKPOINT(S)
+```
+After each evaluation, the figure `reward_predictor_grounding` shows which slots the instruction's word pieces (rows)
+attend to, the null token last.
+
 ## Checkpoints
 Pre-trained SAVi and SOLD models are available in the [`checkpoints`](./checkpoints) directory.
 The SAVi checkpoints can be used to begin training SOLD models right away.

@@ -1,0 +1,27 @@
+# @package _global_
+# SOLD on ReachMulticolor with the whole instruction from the first step: the reward predictor, actor and critic read
+# it through text-as-query grounding (S5a); the ReachRed SAVi (7 slots) stays frozen, 4-layer heads as in the paper.
+# Vision-only baseline: model.env.instruction=null model.language=null (together: language.max_length
+# comes from the instruction) with another experiment name.
+defaults:
+  - override /environment@model.env: reach_multicolor
+
+experiment: reach_multicolor_4layers_savi7_s5a
+
+model:
+  max_steps: 20_000_000
+  eval_freq: 10_000
+  num_eval_episodes: 30
+  language:
+    max_length: ${model.env.instruction.max_length}
+    embed_dim: 32
+    num_layers: 1  # Word layers of the instruction encoder.
+    grounding_layers: 1  # Blocks of the words' attention over the slots.
+  autoencoder:
+    checkpoint_path: ../checkpoints/autoencoder/savi/reach_red/latest.ckpt
+  actor:
+    num_layers: 4
+  critic:
+    num_layers: 4
+  reward_predictor:
+    num_layers: 4

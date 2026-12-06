@@ -215,6 +215,28 @@ _PRESET_COMMON = [
 
 
 @pytest.mark.parametrize(
+    "preset, name, slots",
+    [
+        ("reach_multicolor_s5a", "ReachMulticolor_0to4Distractors_Dense-v1", "savi7"),
+        ("push_multicolor_s5a", "PushMulticolor_0to4Distractors_Dense-v1", "savi8"),
+        ("pick_multicolor_s5a", "PickMulticolor_0to4Distractors_Dense-v1", "savi8"),
+    ],
+)
+def test_static_instruction_presets(preset, name, slots):
+    with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
+        cfg = compose("train_sold", overrides=[f"preset={preset}"])
+        baseline = compose(
+            "train_sold", overrides=[f"preset={preset}", "model.env.instruction=null", "model.language=null"]
+        )
+    model = OmegaConf.to_container(cfg.model, resolve=True)  # Not Hydra's runtime interpolations.
+    env = model["env"]
+    assert env["name"] == name and env["max_episode_steps"] == 50 and env["instruction"] == {"max_length": 8}
+    assert model["language"] == {"max_length": 8, "embed_dim": 32, "num_layers": 1, "grounding_layers": 1}
+    assert cfg.experiment.endswith(f"_4layers_{slots}_s5a") and model["actor"]["num_layers"] == 4
+    assert baseline.model.env.instruction is None and baseline.model.language is None
+
+
+@pytest.mark.parametrize(
     "preset, overrides",
     [
         ("push_red", ["experiment=push_red_4layers_savi8", "environment@model.env=push_red"]),
@@ -263,7 +285,9 @@ def test_train_sold_trains_8_environments_in_bfloat16_by_default():
 
 
 # ---------------------------------------------------------------------------------- all scripts
-@pytest.mark.parametrize("environment", ["reach_red", "push_red", "pick_red"])
+@pytest.mark.parametrize(
+    "environment", ["reach_red", "push_red", "pick_red", "reach_multicolor", "push_multicolor", "pick_multicolor"]
+)
 def test_training_and_evaluation_share_the_environment_configs(environment):
     with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
         train = compose("train_sold", overrides=[f"environment@model.env={environment}"]).model.env
