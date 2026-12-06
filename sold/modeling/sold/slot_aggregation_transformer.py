@@ -48,8 +48,9 @@ class SlotAggregationTransformer(nn.Module):
     def forward(self, slots: torch.Tensor, start: int = 0, index: torch.Tensor | None = None) -> torch.Tensor:
         """Output tokens from time step start on, shape (batch_size, sequence_length - start, token_dim).
 
-        With index (a one-element tensor), only the token of that time step, (batch_size, 1, token_dim): the causal mask
-        hides the later steps, so slots padded beyond index give the same token as slots ending at index.
+        With index, of shape (1,) or (batch_size,), only the token of that time step (of each row's own step),
+        (batch_size, 1, token_dim): the causal mask hides the later steps, so slots padded beyond index (or left from an
+        earlier episode) give the same token as slots ending at index.
         """
         return self._encode(slots, start, return_attention=False, index=index)[0]
 
@@ -78,7 +79,10 @@ class SlotAggregationTransformer(nn.Module):
 
         output_tokens = output_tokens.reshape(batch_size, sequence_length, -1, self.token_dim)[:, :, -1]
         if index is not None:
-            return output_tokens.index_select(1, index), attention_weights
+            if index.dim() != 1 or index.shape[0] not in (1, batch_size):
+                raise ValueError(f"Expected an index of shape (1,) or ({batch_size},), got {tuple(index.shape)}.")
+            rows = index.long().expand(batch_size).view(batch_size, 1, 1).expand(batch_size, 1, self.token_dim)
+            return output_tokens.gather(1, rows), attention_weights
         return output_tokens[:, -(sequence_length - start) :], attention_weights
 
 

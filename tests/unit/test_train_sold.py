@@ -253,13 +253,14 @@ def test_training_step_logs_figures_only_after_evaluation(tiny_sold, monkeypatch
 def test_select_action_modes(tiny_sold):
     obs = torch.randint(0, 255, (1, 3, 16, 16), dtype=torch.uint8)  # A batch of one environment.
     random_action = tiny_sold.select_action(obs, is_first=True, mode="random")
-    # The slot history is a buffer of max_episode_steps (8) steps, filled up to _step.
-    assert random_action.shape == (1, 2) and tiny_sold._slot_history.shape == (1, 8, 2, 8) and tiny_sold._step == 1
+    # The slot history is a buffer of max_episode_steps (8) steps, filled up to _steps (one count per environment).
+    assert random_action.shape == (1, 2) and tiny_sold._slot_history.shape == (1, 8, 2, 8)
+    assert tiny_sold._steps.tolist() == [1]
     train_action = tiny_sold.select_action(obs, mode="train")
-    assert tiny_sold._step == 2 and tiny_sold._slot_history[:, 2:].abs().sum() == 0
+    assert tiny_sold._steps.tolist() == [2] and tiny_sold._slot_history[:, 2:].abs().sum() == 0
     eval_a = tiny_sold.select_action(obs, is_first=True, mode="eval")
     eval_b = tiny_sold.select_action(obs, is_first=True, mode="eval")
-    assert torch.equal(eval_a, eval_b) and tiny_sold._step == 1
+    assert torch.equal(eval_a, eval_b) and tiny_sold._steps.tolist() == [1]
     for action in (random_action, train_action, eval_a):
         assert action.abs().max() <= 1.0 and not action.requires_grad
     with pytest.raises(ValueError, match="Invalid mode"):
@@ -288,6 +289,127 @@ def test_batched_action_selection_equals_one_environment_at_a_time():
         for t in range(4):
             action = single._policy(obs[t, env_index : env_index + 1], is_first=t == 0, mode="eval")
             assert torch.allclose(action, batched_actions[t][env_index : env_index + 1], atol=1e-5)
+
+
+def _actions_alone(single, obs, firsts):
+    """The eval actions of one environment run alone: obs (time, 3, height, width), firsts its episodes' first steps."""
+    return [single._policy(obs[t : t + 1], is_first=t in firsts, mode="eval").clone() for t in range(len(obs))]
+
+
+def test_episodes_restarting_on_their_own_steps_act_as_if_run_alone():
+    """Three environments whose episodes start at different steps; the restarted ones keep the slots of their previous
+    episode in the history beyond their step, which the causal mask hides."""
+    torch.manual_seed(0)
+    batched = make_tiny_sold(fakes.FakeBatchEnv(3))
+    torch.manual_seed(0)
+    single = make_tiny_sold()
+    obs = torch.randint(0, 255, (8, 3, 3, 16, 16), dtype=torch.uint8)
+    firsts = [{0, 3}, {0}, {0, 1, 6}]  # Each environment's first steps: after episodes of 3, 8 and 1 then 5 steps.
+    batched_actions = []
+    for t in range(8):
+        is_first = torch.tensor([t in env_firsts for env_firsts in firsts])
+        batched_actions.append(batched._policy(obs[t], is_first=is_first, mode="eval").clone())
+    assert batched._steps.tolist() == [5, 8, 2]
+    for env_index, env_firsts in enumerate(firsts):
+        for t, action in enumerate(_actions_alone(single, obs[:, env_index], env_firsts)):
+            assert torch.allclose(action, batched_actions[t][env_index : env_index + 1], atol=1e-5), (env_index, t)
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_select_action_reads_a_bool_as_every_environment(value):
+    torch.manual_seed(0)
+    by_bool = make_tiny_sold(fakes.FakeBatchEnv(2))
+    torch.manual_seed(0)
+    by_tensor = make_tiny_sold(fakes.FakeBatchEnv(2))
+    obs = torch.randint(0, 255, (2, 2, 3, 16, 16), dtype=torch.uint8)
+    for t in range(2):
+        first = t == 0 or value
+        expected = by_tensor._policy(obs[t], is_first=torch.tensor([first, first]), mode="eval").clone()
+        assert torch.equal(by_bool._policy(obs[t], is_first=first, mode="eval"), expected)
+    assert by_bool._steps.tolist() == by_tensor._steps.tolist() == ([1, 1] if value else [2, 2])
+
+
+def test_select_action_encodes_first_steps_from_the_initial_slots_only_for_their_environments(monkeypatch):
+    sold = make_tiny_sold(fakes.FakeBatchEnv(3))
+    obs = torch.randint(0, 255, (3, 3, 16, 16), dtype=torch.uint8)
+    sold.select_action(obs, is_first=True, mode="eval")
+    calls = []
+    encode = sold._encode_stage
+
+    def recording_encode(images, actions, prior_slots):
+        slots = encode(images, actions, prior_slots)
+        calls.append((prior_slots is None, slots))
+        return slots
+
+    monkeypatch.setattr(sold, "_encode_stage", recording_encode)
+    for is_first, encodings in [([False, False, False], [False]), ([False, True, False], [False, True])]:
+        calls.clear()
+        sold.select_action(obs, is_first=torch.tensor(is_first), mode="eval")
+        assert [initial for initial, _ in calls] == encodings
+    (_, continued), (_, initial) = calls  # The history holds each environment's own encoding.
+    assert torch.equal(
+        sold._slot_history[[0, 1, 2], [2, 0, 2]], torch.stack([continued[0, 0], initial[1, 0], continued[2, 0]])
+    )
+    calls.clear()
+    sold.select_action(obs, is_first=True, mode="eval")
+    assert [initial for initial, _ in calls] == [True]  # Every environment restarts: no continued encoding.
+
+
+def test_lockstep_steps_encode_from_a_slice_of_the_history(monkeypatch):
+    """As before episodes could restart on their own steps: the same memory layout gives bit-identical actions on the
+    CPU (a gathered copy differs in the last bit)."""
+    sold = make_tiny_sold(fakes.FakeBatchEnv(2))
+    obs = torch.randint(0, 255, (2, 3, 16, 16), dtype=torch.uint8)
+    sold.select_action(obs, is_first=True, mode="eval")
+    priors = []
+    encode = sold._encode_stage
+    monkeypatch.setattr(
+        sold, "_encode_stage", lambda images, actions, prior: priors.append(prior) or encode(images, actions, prior)
+    )
+    sold.select_action(obs, mode="eval")
+    sold.select_action(obs, is_first=torch.tensor([True, False]), mode="eval")
+    lockstep, staggered, _ = priors
+    assert lockstep._base is sold._slot_history and staggered._base is None
+    assert torch.equal(lockstep, sold._slot_history[:, 0])
+
+
+def test_a_restarted_environment_forgets_its_previous_episode():
+    """Slots of the previous episode beyond the restart are masked, but NaNs among them would still spread."""
+    sold = make_tiny_sold(fakes.FakeBatchEnv(2))
+    obs = torch.randint(0, 255, (2, 3, 16, 16), dtype=torch.uint8)
+    for t in range(4):
+        sold.select_action(obs, is_first=t == 0, mode="eval")
+    sold._slot_history[0, 1:] = float("nan")  # E.g. an overflow in environment 0's previous episode.
+    actions = sold.select_action(obs, is_first=torch.tensor([True, False]), mode="eval")
+    assert torch.isfinite(actions).all() and not sold._slot_history[0, 1:].any()
+    assert sold._slot_history[1, :5].abs().sum(dim=(1, 2)).all()  # Environment 1 keeps its history.
+
+
+def test_select_action_rejects_steps_beyond_max_episode_steps(tiny_sold):
+    obs = torch.zeros(1, 3, 16, 16, dtype=torch.uint8)
+    tiny_sold.select_action(obs, is_first=True, mode="eval")
+    for _ in range(7):  # Steps 1 to 7 fill the history of max_episode_steps=8.
+        tiny_sold.select_action(obs, mode="eval")
+    with pytest.raises(ValueError, match="more than max_episode_steps=8 steps"):
+        tiny_sold.select_action(obs, mode="eval")
+    tiny_sold.select_action(obs, is_first=True, mode="eval")  # A new episode starts over.
+
+
+def test_select_action_needs_a_first_step_for_every_environment():
+    sold = make_tiny_sold(fakes.FakeBatchEnv(2))
+    obs = torch.zeros(2, 3, 16, 16, dtype=torch.uint8)
+    with pytest.raises(ValueError, match="first step of every environment"):
+        sold.select_action(obs, is_first=torch.tensor([True, False]), mode="eval")
+    with pytest.raises(ValueError, match="is_first of shape"):
+        sold.select_action(obs, is_first=torch.tensor([True, True, True]), mode="eval")
+
+
+def test_select_action_samples_random_actions_for_restarted_environments():
+    sold = make_tiny_sold(fakes.FakeBatchEnv(2))
+    obs = torch.zeros(2, 3, 16, 16, dtype=torch.uint8)
+    sold.select_action(obs, is_first=True, mode="random")
+    actions = sold.select_action(obs, is_first=torch.tensor([False, True]), mode="random")
+    assert actions.shape == (2, 2) and actions.abs().max() <= 1 and sold._steps.tolist() == [2, 1]
 
 
 def test_select_action_clamps_with_first_dimension_bounds():

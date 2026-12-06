@@ -184,9 +184,12 @@ class OnlineModule(nn.Module, ABC):
         return checkpoints_dir
 
     @abstractmethod
-    def select_action(self, obs: torch.Tensor, is_first: bool = False, mode: str = "train") -> torch.Tensor:
+    def select_action(
+        self, obs: torch.Tensor, is_first: bool | torch.Tensor = False, mode: str = "train"
+    ) -> torch.Tensor:
         """The actions (num_envs, action_dim) after observing obs (num_envs, ...), in mode "train" (sampled), "eval"
-        (mode) or "random"."""
+        (mode) or "random"; is_first marks the first step of each environment's episode: a (num_envs,) bool tensor, or
+        a bool for all of them."""
 
     @abstractmethod
     def training_step(self, batch: dict[str, torch.Tensor], visualize: bool = False) -> dict[str, Any]:
@@ -347,7 +350,7 @@ class OnlineModule(nn.Module, ABC):
             raise ValueError(f"Unknown stages {sorted(unknown)}; expected some of {self.STAGES}.")
         return stages
 
-    def _policy(self, obs: torch.Tensor, is_first: bool, mode: str) -> torch.Tensor:
+    def _policy(self, obs: torch.Tensor, is_first: bool | torch.Tensor, mode: str) -> torch.Tensor:
         if self.cudagraphs:  # Outputs of earlier replays are copied out by now.
             torch.compiler.cudagraph_mark_step_begin()
         # select_action reads last_action to encode the next observation.

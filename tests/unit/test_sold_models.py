@@ -163,6 +163,28 @@ def test_slot_aggregation_transformer_is_causal():
     assert not torch.allclose(out[:, 3:], out_changed[:, 3:])
 
 
+def test_slot_aggregation_transformer_reads_one_step_per_row():
+    model = _transformer()
+    slots = torch.randn(3, 6, 2, 4)
+    tokens = model(slots)
+    out = model(slots, index=torch.tensor([4, 0, 2]))
+    assert out.shape == (3, 1, 8) and torch.equal(out[:, 0], tokens[[0, 1, 2], [4, 0, 2]])
+    assert torch.equal(model(slots, index=torch.tensor([4, 0, 2], dtype=torch.int32)), out)
+
+
+def test_slot_aggregation_transformer_reads_one_step_of_every_row():
+    model = _transformer()
+    slots = torch.randn(3, 6, 2, 4)
+    out = model(slots, index=torch.tensor([2]))
+    assert out.shape == (3, 1, 8) and torch.equal(out, model(slots).index_select(1, torch.tensor([2])))
+
+
+@pytest.mark.parametrize("index", [torch.tensor([1, 2]), torch.tensor([[1, 2, 3]]), torch.tensor(1)])
+def test_slot_aggregation_transformer_rejects_index_shapes(index):
+    with pytest.raises(ValueError, match="index of shape"):
+        _transformer()(torch.randn(3, 6, 2, 4), index=index)
+
+
 def test_transformer_encoder_layer_with_and_without_mask():
     layer = TransformerEncoderLayer(d_model=8, nhead=2, dim_feedforward=16)
     x = torch.randn(2, 5, 8)

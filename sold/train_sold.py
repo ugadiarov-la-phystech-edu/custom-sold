@@ -145,6 +145,7 @@ class SOLDModule(OnlineModule):
         self.hparams = hparams
 
         self.max_episode_steps = env.max_episode_steps  # Length of the slot history in select_action.
+        self._steps: torch.Tensor | None = None  # select_action's step of each environment's episode (on the CPU).
         regression_infos = {
             "max_episode_steps": env.max_episode_steps,
             "num_slots": autoencoder.num_slots,
@@ -470,31 +471,58 @@ class SOLDModule(OnlineModule):
     def compute_lambda_returns(self, rewards: torch.Tensor, values: torch.Tensor) -> torch.Tensor:
         return rl.returns.lambda_returns(rewards, values, self.discount_factor, self.return_lambda)
 
-    def select_action(self, observation: torch.Tensor, is_first: bool = False, mode: str = "train") -> torch.Tensor:
+    def select_action(
+        self, observation: torch.Tensor, is_first: bool | torch.Tensor = False, mode: str = "train"
+    ) -> torch.Tensor:
+        """is_first: whether each environment's observation is the first of its episode, a bool for all of them or a
+        (num_envs,) bool tensor: each environment's episode can start on its own step."""
         if mode not in ("train", "eval", "random"):
             raise ValueError(f"Invalid mode: {mode}")
         observation = observation / 255.0  # (num_envs, 3, height, width)
         num_envs = observation.shape[0]
+        is_first = torch.as_tensor(is_first, dtype=torch.bool).cpu()
+        if is_first.dim() == 0:
+            is_first = is_first.expand(num_envs)
+        if is_first.shape != (num_envs,):
+            raise ValueError(f"Expected is_first of shape () or ({num_envs},), got {tuple(is_first.shape)}.")
 
-        # Encode the images into slots and add them to the episode's slot history, a buffer of max_episode_steps steps
-        # (static shapes, so that the compiled stages replay one CUDA graph at every step).
-        if is_first:
+        # Encode the images into slots and add them to each episode's slot history, a buffer of max_episode_steps steps
+        # (static shapes, so that the compiled stages replay one CUDA graph at every step). The steps count on the CPU.
+        if is_first.all():
             self._slot_history = observation.new_zeros(
                 num_envs, self.max_episode_steps, self.autoencoder.num_slots, self.autoencoder.slot_dim
             )
-            self._step = 0
-        last_slots = None if is_first else self._slot_history[:, self._step - 1]
-        slots = self._encode_stage(observation.unsqueeze(1), self.last_action.unsqueeze(1), last_slots)
-        self._slot_history[:, self._step] = slots[:, 0]
-        index = torch.tensor([self._step], device=observation.device)
-        self._step += 1
+            self._steps = torch.zeros(num_envs, dtype=torch.int64)
+        elif self._steps is None or self._steps.shape != (num_envs,):
+            raise ValueError("The first step of every environment's first episode must be marked is_first.")
+        elif is_first.any():  # Restarted environments forget their previous episode (masked, but NaNs would leak).
+            self._slot_history[is_first.to(observation.device)] = 0
+        self._steps[is_first] = 0
+        if (self._steps >= self.max_episode_steps).any():
+            raise ValueError(f"An episode lasted more than max_episode_steps={self.max_episode_steps} steps.")
+        steps = self._steps.to(observation.device, copy=True)  # Not the counts themselves, on a CPU.
+        rows = torch.arange(num_envs, device=observation.device)
+        images, actions = observation.unsqueeze(1), self.last_action.unsqueeze(1)
+        slots = None
+        if not is_first.all():  # Continue the episodes from their last slots.
+            if (self._steps == self._steps[0]).all():  # In lockstep: the slice earlier versions encoded from.
+                last_slots = self._slot_history[:, int(self._steps[0]) - 1]
+            else:  # Some environments restarted (their rows are replaced below) or run on their own steps.
+                last_slots = self._slot_history[rows, (steps - 1).clamp(min=0)]
+            slots = self._encode_stage(images, actions, last_slots)
+        if is_first.any():  # Start the new episodes from the initial slots.
+            initial_slots = self._encode_stage(images, actions, None)
+            first = is_first.to(observation.device).view(num_envs, 1, 1, 1)
+            slots = initial_slots if slots is None else torch.where(first, initial_slots, slots)
+        self._slot_history[rows, steps] = slots[:, 0]
+        self._steps += 1
 
         if mode == "random":
             selected_action = torch.stack(
                 [torch.from_numpy(self.env.action_space.sample().astype(np.float32)) for _ in range(num_envs)]
             ).to(self.actor.lower_bound.device)
             return torch.clamp(selected_action, self.actor.lower_bound, self.actor.upper_bound)
-        return self._act_stage(self._slot_history, index, mode).clone()
+        return self._act_stage(self._slot_history, steps, mode).clone()
 
     def _encode_stage(
         self, images: torch.Tensor, actions: torch.Tensor, prior_slots: torch.Tensor | None
@@ -503,7 +531,8 @@ class SOLDModule(OnlineModule):
         return self.autoencoder.encode(images, actions, prior_slots=prior_slots)
 
     def _act_stage(self, slot_history: torch.Tensor, index: torch.Tensor, mode: str) -> torch.Tensor:
-        """The actions (num_envs, action_dim) at time step index of the slot history: sampled ("train") or the mode."""
+        """The actions (num_envs, action_dim) at each environment's time step index (num_envs,) of the slot history:
+        sampled ("train") or the mode."""
         action_dist = self.actor(slot_history, index=index)
         selected_action = action_dist.sample() if mode == "train" else action_dist.mode
         selected_action = selected_action.reshape(slot_history.shape[0], -1)

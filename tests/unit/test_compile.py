@@ -129,6 +129,29 @@ def test_compiled_action_selection_equals_eager(mode, monkeypatch, aot_eager):
         assert torch.allclose(actual, reference, atol=1e-5)
 
 
+def _staggered_actions(sold, obs, mode):
+    """The actions of two environments whose episodes restart on their own steps (and both at step 0 and 5)."""
+    torch.manual_seed(0)
+    firsts = [{0, 3, 5}, {0, 2, 5, 6}]
+    return [
+        sold._policy(obs[t], is_first=torch.tensor([t in env_firsts for env_firsts in firsts]), mode=mode).clone()
+        for t in range(obs.shape[0])
+    ]
+
+
+@pytest.mark.parametrize("mode", ["eval", "train"])
+def test_compiled_action_selection_with_staggered_episodes_equals_eager(mode, monkeypatch, aot_eager):
+    eager, compiled = _two_environment_models()
+    compiled.compile_stages("default", ["encode", "act"])
+    obs = torch.randint(0, 255, (8, 2, 3, 16, 16), dtype=torch.uint8)
+    expected = _staggered_actions(eager, obs, mode)
+    _staggered_actions(compiled, obs, mode)  # Compiles the two encodings and the action, as for whole episodes.
+    monkeypatch.setattr(torch._dynamo.config, "error_on_recompile", True)
+    _episodes_of_actions(compiled, obs, mode)  # Whole episodes need no other graph.
+    for actual, reference in zip(_staggered_actions(compiled, obs, mode), expected):
+        assert torch.allclose(actual, reference, atol=1e-5)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_cuda_graph_action_selection_equals_eager():
     from torch._dynamo.utils import counters
@@ -140,6 +163,20 @@ def test_cuda_graph_action_selection_equals_eager():
     expected = _episodes_of_actions(eager, obs, "eval", 3)
     for actual, reference in zip(_episodes_of_actions(graphed, obs, "eval", 3), expected):
         assert torch.allclose(actual, reference, atol=1e-4)
+    assert counters["inductor"]["cudagraph_skips"] == 0
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_cuda_graph_action_selection_with_staggered_episodes_equals_eager():
+    from torch._dynamo.utils import counters
+
+    eager, graphed = _two_environment_models("cuda")
+    graphed.compile_stages("reduce-overhead", ["encode", "act"])
+    obs = torch.randint(0, 255, (8, 2, 3, 16, 16), dtype=torch.uint8)
+    expected = _staggered_actions(eager, obs, "eval")
+    for _ in range(3):  # Warm-up, recording, then replays of the graphs of continued, restarted and mixed steps.
+        for actual, reference in zip(_staggered_actions(graphed, obs, "eval"), expected):
+            assert torch.allclose(actual, reference, atol=1e-4)
     assert counters["inductor"]["cudagraph_skips"] == 0
 
 
