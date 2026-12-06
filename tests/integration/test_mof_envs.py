@@ -156,3 +156,35 @@ def test_t5_embeddings_of_the_real_instructions():
     vectors = encoder.embed(torch.tensor(np.pad(sentence, (0, 8 - len(sentence))))[None])[0]
     expected = torch.from_numpy(np.asarray(embed_cache["reach the red object"], np.float32))
     assert torch.equal(vectors[: len(sentence)], expected) and not vectors[len(sentence) :].any()
+
+
+def test_every_stack_instruction_fits_the_presets_max_length():
+    pytest.importorskip("multi_object_fetch.language")
+    from sold.utils.t5_cache import load_t5_cache
+
+    lengths = [
+        len(np.atleast_1d(ids)) for sentence, ids in load_t5_cache()[0].items() if sentence.startswith("put the")
+    ]
+    assert len(lengths) > 100 and max(lengths) == 13  # configs/environment/stack_onto1_fixed.yaml's max_length.
+
+
+def test_static_instruction_of_stack_episodes():
+    pytest.importorskip("multi_object_fetch.language")
+    from sold.utils.t5_cache import load_t5_cache, t5_sentence_table
+
+    token_cache = load_t5_cache()[0]
+    sentences = {tuple(ids) for ids in t5_sentence_table(13)[0].tolist()}
+    random.seed(0)
+    env = envs.make_env(
+        "mof", "StackOnto1Fixed_0to4Distractors_Staged-v1", (16, 16), 50, 2, instruction={"max_length": 13}
+    )
+    try:
+        for _ in range(3):
+            env.reset()
+            ids, expected = env.instruction_ids, np.atleast_1d(token_cache[env.instruction]).tolist()
+            assert env.instruction.startswith("put the ") and ids[: len(expected)].tolist() == expected
+            assert tuple(ids.tolist()) in sentences  # The T5 table of max_length 13 holds every Stack instruction.
+            _, reward, _, info = env.step(torch.zeros(env.action_space.shape))
+            assert 0.0 <= reward <= 2.0 and "dropped" in info  # The Staged reward, of 2 simulator steps.
+    finally:
+        env.close()

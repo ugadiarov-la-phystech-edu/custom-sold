@@ -107,7 +107,7 @@ def replace_instruction_ids(
     current: torch.Tensor | None, indices: list[int], num_envs: int, ids: list[np.ndarray | None]
 ) -> torch.Tensor | None:
     """The instruction ids (num_envs, max_length) after the environments indices reset with ids (all if indices are
-    every environment), out of place; environments not reset yet have none (zeros)."""
+    every environment), out of place. With instructions, the first reset must be of every environment."""
     batch = _batch_instruction_ids(ids)
     if indices == list(range(num_envs)):
         return batch
@@ -119,8 +119,8 @@ def replace_instruction_ids(
             None if batch is None else tuple(batch.shape[1:]),
         ]
         raise ValueError(f"The environments' instructions differ in presence or length: {shapes}.")
-    if current is None:  # The other environments have not been reset.
-        current = batch.new_zeros((num_envs, *batch.shape[1:]))
+    if current is None:  # The other environments would have no instruction.
+        raise ValueError("Reset every environment before resetting some: the others have no instruction yet.")
     return current.index_copy(0, torch.tensor(indices), batch)
 
 

@@ -215,14 +215,15 @@ _PRESET_COMMON = [
 
 
 @pytest.mark.parametrize(
-    "preset, name, slots",
+    "preset, name, experiment, max_length",
     [
-        ("reach_multicolor_s5a", "ReachMulticolor_0to4Distractors_Dense-v1", "savi7"),
-        ("push_multicolor_s5a", "PushMulticolor_0to4Distractors_Dense-v1", "savi8"),
-        ("pick_multicolor_s5a", "PickMulticolor_0to4Distractors_Dense-v1", "savi8"),
+        ("reach_multicolor_s5a", "ReachMulticolor_0to4Distractors_Dense-v1", "_4layers_savi7_s5a", 8),
+        ("push_multicolor_s5a", "PushMulticolor_0to4Distractors_Dense-v1", "_4layers_savi8_s5a", 8),
+        ("pick_multicolor_s5a", "PickMulticolor_0to4Distractors_Dense-v1", "_4layers_savi8_s5a", 8),
+        ("stack_onto1_fixed_s5a", "StackOnto1Fixed_0to4Distractors_Staged-v1", "_staged_4layers_savi8_s5a", 13),
     ],
 )
-def test_static_instruction_presets(preset, name, slots):
+def test_static_instruction_presets(preset, name, experiment, max_length):
     with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
         cfg = compose("train_sold", overrides=[f"preset={preset}"])
         baseline = compose(
@@ -230,15 +231,17 @@ def test_static_instruction_presets(preset, name, slots):
         )
     model = OmegaConf.to_container(cfg.model, resolve=True)  # Not Hydra's runtime interpolations.
     env = model["env"]
-    assert env["name"] == name and env["max_episode_steps"] == 50 and env["instruction"] == {"max_length": 8}
+    assert env["name"] == name and env["max_episode_steps"] == 50 and env["instruction"] == {"max_length": max_length}
+    # Stack episodes can end early: each of the default 8 environments restarts on its own (no preset sets fewer).
+    assert cfg.num_envs == 8 and "num_envs" not in (CONFIGS_DIR / "preset" / f"{preset}.yaml").read_text()
     assert model["language"] == {
-        "max_length": 8,
+        "max_length": max_length,
         "embeddings": "t5",
         "embed_dim": 32,
         "num_layers": 1,
         "grounding_layers": 1,
     }
-    assert cfg.experiment.endswith(f"_4layers_{slots}_s5a") and model["actor"]["num_layers"] == 4
+    assert cfg.experiment.endswith(experiment) and model["actor"]["num_layers"] == 4
     assert baseline.model.env.instruction is None and baseline.model.language is None
     with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
         learned = compose("train_sold", overrides=[f"preset={preset}", "model.language.embeddings=learned"])
@@ -295,7 +298,16 @@ def test_train_sold_trains_8_environments_in_bfloat16_by_default():
 
 # ---------------------------------------------------------------------------------- all scripts
 @pytest.mark.parametrize(
-    "environment", ["reach_red", "push_red", "pick_red", "reach_multicolor", "push_multicolor", "pick_multicolor"]
+    "environment",
+    [
+        "reach_red",
+        "push_red",
+        "pick_red",
+        "reach_multicolor",
+        "push_multicolor",
+        "pick_multicolor",
+        "stack_onto1_fixed",
+    ],
 )
 def test_training_and_evaluation_share_the_environment_configs(environment):
     with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):

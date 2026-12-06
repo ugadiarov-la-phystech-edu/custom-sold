@@ -1,0 +1,11 @@
+# multi_object_fetch StackOnto1Fixed with 0 to 4 distractors and the Staged reward: put the named block on the named
+# base block, welded in place (e.g. "put the red block on the blue block"); both colors change every episode and are
+# named only by the instruction, given whole from the first step. Episodes last 100 simulator steps (50 agent steps)
+# and end early when a block falls off the table or the simulation becomes unstable.
+defaults:
+  - reach_red
+  - _self_
+
+name: StackOnto1Fixed_0to4Distractors_Staged-v1
+instruction:
+  max_length: 13  # Ids of the longest Stack instruction (e.g. "put the dark slate gray block on the dark green block").

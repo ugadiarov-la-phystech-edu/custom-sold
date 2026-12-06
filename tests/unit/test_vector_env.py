@@ -247,7 +247,8 @@ def test_replacing_instructions_of_some_environments():
 
     ids = np.array([1, 2, 0])
     assert replace_instruction_ids(None, [1], 3, [None]) is None
-    assert replace_instruction_ids(None, [1], 3, [ids]).tolist() == [[0, 0, 0], [1, 2, 0], [0, 0, 0]]  # Not reset yet.
+    with pytest.raises(ValueError, match="Reset every environment before resetting some"):
+        replace_instruction_ids(None, [1], 3, [ids])
     assert (
         replace_instruction_ids(torch.ones(2, 3, dtype=torch.int64), [0, 1], 2, [ids, ids]).tolist() == [[1, 2, 0]] * 2
     )

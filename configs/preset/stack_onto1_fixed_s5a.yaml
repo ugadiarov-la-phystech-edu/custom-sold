@@ -1,0 +1,21 @@
+# @package _global_
+# push_red on StackOnto1Fixed with the Staged reward and the whole instruction from the first step, read by the heads
+# through text-as-query grounding (S5a) over frozen T5-small embeddings, which keep the word order the task needs ("the
+# red block on the blue block" or the reverse). There is no Stack SAVi: the PushRed SAVi (8 slots: with the arm and the
+# background, just enough for the block, the base and 4 distractors, and trained on Push scenes) stays frozen; check
+# its decompositions of Stack scenes, or fine-tune it with model.finetune_autoencoder=True.
+# Episodes end early when a block falls off the table; each of the 8 environments then restarts on its own.
+# Vision-only baseline: model.env.instruction=null model.language=null with another experiment name.
+defaults:
+  - push_red
+  - override /environment@model.env: stack_onto1_fixed
+
+experiment: stack_onto1_fixed_staged_4layers_savi8_s5a
+
+model:
+  language:
+    max_length: ${model.env.instruction.max_length}
+    embeddings: t5  # Or learned: learned embeddings of the ids.
+    embed_dim: 32  # Learned embeddings only.
+    num_layers: 1
+    grounding_layers: 1
