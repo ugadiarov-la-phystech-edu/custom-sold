@@ -160,7 +160,12 @@ class OnlineModule(nn.Module, ABC):
         self.num_steps = 0
         self.num_episodes = -self.num_envs  # The initial reset adds num_envs.
         self.update_carry = 0  # Remainder of num_updates / update_freq updates owed per env step (update_count).
-        self.finished_returns: list[torch.Tensor] = []  # Returns of the episodes finished since the last reset.
+        self.finished_returns: list[torch.Tensor] = []  # Returns of the episodes finished since the last log.
+        # Of the episodes in progress, per environment: [steps, steps whose info reports success, any report].
+        self.episode_successes: dict[int, list[int]] = {}
+        # Of the episodes finished since the last log that report success: the last step's and the mean over steps.
+        self.finished_last_step_successes: list[bool] = []
+        self.finished_mean_successes: list[float] = []
         # Set up by fit().
         self.optimizers: list[Optimizer] = []
         self.num_updates_this_run = 0  # Gradient updates since this fit started or resumed (for warmups).
@@ -252,6 +257,9 @@ class OnlineModule(nn.Module, ABC):
         if autocast_dtype is not None:
             self.autocast_stages(autocast_dtype, autocast_stages)
         self.runner.done[:] = True  # Start with new episodes.
+        # Statistics of earlier fits' episodes are not this run's (nor are they in checkpoints).
+        self.finished_returns, self.finished_last_step_successes, self.finished_mean_successes = [], [], []
+        self.episode_successes = {}
         self.last_timings_log = (time.perf_counter(), self.num_steps)
 
         with self.progress:
@@ -308,7 +316,7 @@ class OnlineModule(nn.Module, ABC):
 
         # Select actions, step the environments, and store the resulting experience.
         mode = "train" if self.num_steps >= self.num_seed else "random"
-        indices, obs, rewards, dones, _ = self.runner.step(mode)
+        indices, obs, rewards, dones, infos = self.runner.step(mode)
         with self.timings.measure("replay_buffer/add_step"):
             for env_index, env_obs, reward, done in zip(indices, obs, rewards, dones):
                 step = {"obs": env_obs, "action": self.runner.action[env_index], "reward": reward}
@@ -316,7 +324,24 @@ class OnlineModule(nn.Module, ABC):
                 self.replay_buffer.add_step(step, done=done, stream=env_index)
                 if done:
                     self.finished_returns.append(self.replay_buffer.last_episode_return)
+        for env_index, done, info in zip(indices, dones, infos):
+            self.count_success(env_index, done, info)
         self.num_steps += len(indices)
+
+    def count_success(self, env_index: int, done: bool, info: dict[str, Any]) -> None:
+        """Count a step of environment env_index's episode and, if its info reports it, its success. At the episode's
+        end, its last step's success (if reported) and its mean success over its steps (if any reported one, the others
+        counting as unsuccessful) join those logged next, as play_episodes and success_fraction do for evaluations."""
+        counts = self.episode_successes.setdefault(env_index, [0, 0, 0])
+        counts[0] += 1
+        if "success" in info:
+            counts[1] += int(bool(info["success"]))
+            counts[2] = 1
+        if done:
+            if "success" in info:
+                self.finished_last_step_successes.append(bool(info["success"]))
+            if counts[2]:
+                self.finished_mean_successes.append(counts[1] / counts[0])
 
     def start_episodes(self, indices: list[int]) -> None:
         """Reset the environments indices and store their first observations. When all restart (as in lockstep) or
@@ -330,6 +355,14 @@ class OnlineModule(nn.Module, ABC):
             if self.finished_returns:  # The episodes that ended since the last log.
                 self.log("train/episode_return", torch.stack(self.finished_returns).mean())
                 self.finished_returns = []
+            if self.finished_last_step_successes:  # Success at their last step.
+                self.log("train/last_step_success", np.mean(self.finished_last_step_successes))
+                self.finished_last_step_successes = []
+            if self.finished_mean_successes:  # Success over all their steps.
+                self.log("train/mean_success", np.mean(self.finished_mean_successes))
+                self.finished_mean_successes = []
+        for env_index in indices:  # New episodes count from their first step.
+            self.episode_successes[env_index] = [0, 0, 0]
         obs = self.runner.reset(indices)
         # Stores of first steps of some environments are timed apart from the (costlier) batch stores.
         with self.timings.measure("replay_buffer/add_step" if every else "replay_buffer/add_first_step"):

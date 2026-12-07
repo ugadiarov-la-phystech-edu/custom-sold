@@ -1114,3 +1114,57 @@ def test_evaluation_logs_the_last_step_and_mean_success_of_its_episodes(monkeypa
     records = [record for record in read_metrics(logger.log_dir) if "eval/mean_success" in record]
     assert records and all(record["eval/last_step_success"] == 0.5 for record in records)
     assert all(record["eval/mean_success"] == pytest.approx((2 / 8 + 6 / 8) / 2) for record in records)
+
+
+# ------------------------------------------------------------------------- training success statistics
+def _succeeding_early_and_at_step_8(original_step):
+    """A FakePixelEnv step whose success depends only on the episode's step t: at steps 1 and 2, and at step 8."""
+
+    def step(self, action):
+        obs, reward, done, info = original_step(self, action)
+        return obs, reward, done, info | {"success": self.t <= 2 or self.t == 8}
+
+    return step
+
+
+@pytest.fixture(scope="module")
+def staggered_successes(tmp_path_factory):
+    """The staggered episodes (environments of 4 and 8 steps) with _succeeding_early_and_at_step_8."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(fakes.FakePixelEnv, "step", _succeeding_early_and_at_step_8(fakes.FakePixelEnv.step))
+        sold = make_tiny_sold(fakes.FakeBatchEnv(2, episode_lengths=[4, 8]), max_steps=40)
+        logger = fit_sold(sold, tmp_path_factory.mktemp("staggered_successes"))
+    return read_metrics(logger.log_dir)
+
+
+def test_training_logs_the_success_of_the_episodes_ended_since_the_last_log(staggered_successes):
+    """Logged with the returns, at steps 16 (3 episodes: environment 0's of 4 steps, twice, and 1's of 8) and 28
+    (environment 0's and 1's). A 4-step episode succeeds at 2 of its steps, not at its last; an 8-step one at 3,
+    including its last."""
+    records = {r["step"]: r for r in staggered_successes if "train/episode_return" in r}
+    assert sorted(records) == [16, 28]
+    assert records[16]["train/last_step_success"] == pytest.approx(1 / 3)
+    assert records[16]["train/mean_success"] == pytest.approx((2 / 4 + 2 / 4 + 3 / 8) / 3)
+    assert records[28]["train/last_step_success"] == pytest.approx(1 / 2)
+    assert records[28]["train/mean_success"] == pytest.approx((2 / 4 + 3 / 8) / 2)
+    assert not any("train/mean_success" in r and "train/episode_return" not in r for r in staggered_successes)
+
+
+def test_training_success_of_lockstep_episodes(monkeypatch, tmp_path):
+    monkeypatch.setattr(fakes.FakePixelEnv, "step", _succeeding_early_and_at_step_8(fakes.FakePixelEnv.step))
+    sold = make_tiny_sold(max_steps=40)
+    # Left over from an earlier fit of the module (episodes after its last log): not this run's.
+    sold.finished_returns, sold.finished_last_step_successes = [torch.tensor(-9.0)], [False, False]
+    sold.finished_mean_successes, sold.episode_successes = [0.0], {0: [5, 0, 1]}
+    logger = fit_sold(sold, tmp_path)
+    records = [r for r in read_metrics(logger.log_dir) if "train/episode_return" in r]
+    assert records and all(r["train/last_step_success"] == 1.0 for r in records)  # 8-step episodes.
+    assert all(r["train/mean_success"] == pytest.approx(3 / 8) for r in records)
+
+
+def test_training_without_success_info_logs_no_success(monkeypatch, tmp_path):
+    original_step = fakes.FakePixelEnv.step
+    monkeypatch.setattr(fakes.FakePixelEnv, "step", lambda self, action: original_step(self, action)[:3] + ({},))
+    logger = fit_sold(make_tiny_sold(max_steps=30), tmp_path)
+    keys = set().union(*read_metrics(logger.log_dir))
+    assert "train/episode_return" in keys and not {"train/last_step_success", "train/mean_success"} & keys

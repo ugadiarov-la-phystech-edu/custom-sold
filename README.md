@@ -106,15 +106,17 @@ By default 8 environments are stepped in parallel, each in its own process, with
 ```bash
 python train_sold.py preset=push_red num_envs=1
 ```
-The number of updates per environment step stays the same, so runs remain comparable. Each environment ends its
-episodes on its own (e.g. multi_object_fetch's Stack tasks end early when a block falls) and starts a new one at once;
-step counts count only the environments stepped, and the episode statistics (`train/episode_return`, ...) are logged
-once N episodes have ended. When an evaluation is due (every `eval_freq` env steps), the environments finish their
-episodes first, waiting for each other, so that the evaluation and its checkpoint come with no episode in progress:
-with N environments, up to about `N * max_episode_steps` env steps later (a warning tells when that skips an
+The number of updates per environment step stays the same, so runs remain comparable. Each environment ends its episodes
+on its own (e.g. multi_object_fetch's Stack tasks end early when a block falls) and starts a new one at once; step
+counts count only the environments stepped, and the episode statistics (`train/episode_return`,
+`train/last_step_success` and `train/mean_success`, the mean over episodes of their fraction of successful steps, ...)
+are logged once N episodes have ended. When an evaluation is due (every `eval_freq` env steps), the environments finish
+their episodes first, waiting for each other, so that the evaluation and its checkpoint come with no episode in
+progress: with N environments, up to about `N * max_episode_steps` env steps later (a warning tells when that skips an
 evaluation). Evaluation plays rounds of N episodes, each environment starting its next one as soon as its last ends.
 Episodes too short for one training sequence (`model.imagination_horizon` plus the largest `model.num_context`
-observations) are not stored in the replay buffer (`train/skipped_episodes` counts them), but their returns are logged.
+observations) are not stored in the replay buffer (`train/skipped_episodes` counts them), but their returns and success
+are logged. The training episodes' statistics include those of the random seed steps (`model.num_seed`).
 
 
 <details>
@@ -175,11 +177,11 @@ pip install --no-deps -e PATH_TO/language-table  # Its other requirements are fo
 (its environment's other imports, absl-py, opencv-python, scipy and six, are already in the environment).
 The environment suite `language_table` (`sold/envs/from_language_table.py`) names tasks
 `{Block4|Block8|NChooseK}_{BlockToBlock|DenseBlockToBlock}[_FixedTarget]`. As in multi_object_fetch, episodes have a
-fixed length: success, which ends Language-Table's episodes, is only reported (`info["success"]`:
-`eval/last_step_success` is the last step's, `eval/mean_success` the mean over episodes of each one's fraction of
-successful steps), and the time limit ends them. Frames are the camera's whole 180x320 images resized to `image_size`,
-which squashes them about 1.8:1 horizontally for square sizes. Actions are in [-1, 1], as multi_object_fetch's, scaled
-to Language-Table's +-0.1 m moves of the arm.
+fixed length: success, which ends Language-Table's episodes, is only reported (`info["success"]`: `*/last_step_success`
+is the last step's, `*/mean_success` the mean over episodes of each one's fraction of successful steps, for training and
+evaluation episodes), and the time limit ends them. Frames are the camera's whole 180x320 images resized to
+`image_size`, which squashes them about 1.8:1 horizontally for square sizes. Actions are in [-1, 1], as
+multi_object_fetch's, scaled to Language-Table's +-0.1 m moves of the arm.
 [`language_table_block4.yaml`](./configs/environment/language_table_block4.yaml) is BLOCK_4 with a fixed target and the
 dense reward, in episodes of 100 simulator steps (50 agent steps of action repeat 2), with 128x128 frames (a replay
 buffer of the default 1.25M frames takes about 61 GB) and the whole instruction from the first step: `cache_path:
