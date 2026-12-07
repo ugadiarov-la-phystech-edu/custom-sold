@@ -8,6 +8,9 @@ defaults:
 
 suite: language_table
 name: Block4_DenseBlockToBlock_FixedTarget
+# The camera's whole 180x320 images resized to 128x128 (squashed 1.8:1 horizontally): the blocks keep about 4 times the
+# pixels they have at 64x64. A replay buffer of buffer_capacity 1.25M frames then takes about 61 GB (15 GB at 64x64).
+image_size: [ 128, 128 ]
 instruction:
   max_length: 12  # T5 ids of the longest of the 1728 BLOCK_4 block2block instructions.
   cache_path: pkg://language_table/language/block4_block2block_t5.pkl  # The fork's T5 cache of them.

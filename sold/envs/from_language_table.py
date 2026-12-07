@@ -9,8 +9,8 @@ to cannot move), e.g. Block4_DenseBlockToBlock_FixedTarget.
 Actions are in [-1, 1], as multi_object_fetch's (SOLD's actor has std bounds for such ranges), scaled to
 Language-Table's (+-0.1 m moves of the arm's target). As in multi_object_fetch, info["success"] is the success of the
 step's state, so an episode's (the last step's) is whether the task is solved when it ends. The frames are the camera's
-whole 180x320 images resized to image_size by Pixels, which squashes them anisotropically (about 1.8:1 horizontally
-for 64x64: 320 / 64 = 5 columns and 180 / 64 = 2.8 rows per pixel).
+whole 180x320 images resized to image_size by Pixels, which squashes them anisotropically for square sizes (about
+1.8:1 horizontally, 320 / 180: e.g. for 128x128, 2.5 columns and 1.4 rows per pixel).
 """
 
 import gym

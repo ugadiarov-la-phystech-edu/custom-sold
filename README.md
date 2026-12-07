@@ -93,9 +93,9 @@ A checkpoint is written after every evaluation (`model.eval_freq` steps) and rep
 Checkpoints record only the replay buffer's bookkeeping
 (also kept in the buffer directory as `bookkeeping.pt`), so the resumed run continues with the old run's buffer as long as
 that run's `logs/version_N/replay_buffer` directory still exists; `model.save_replay_buffer=True` also copies the buffer's
-files (about 15 GB) next to each checkpoint, for runs whose log directory may be deleted. Checkpoints of older runs do not
-point to their buffer: rebuild its `bookkeeping.pt` with `scripts/rebuild_replay_buffer_bookkeeping.py` and pass the
-directory as `replay_buffer=DIR`.
+files (about 15 GB of 64x64 frames, 61 GB of 128x128 ones) next to each checkpoint, for runs whose log directory may be
+deleted. Checkpoints of older runs do not point to their buffer: rebuild its `bookkeeping.pt` with
+`scripts/rebuild_replay_buffer_bookkeeping.py` and pass the directory as `replay_buffer=DIR`.
 
 `model.optimization.autoencoder.warmup=True` raises SAVi's learning rate linearly from 0 over the first 300 updates
 (`warmup_updates`) of a run with `model.finetune_autoencoder=True`, fresh or resumed; it is off by default. The other
@@ -177,17 +177,20 @@ The environment suite `language_table` (`sold/envs/from_language_table.py`) name
 `{Block4|Block8|NChooseK}_{BlockToBlock|DenseBlockToBlock}[_FixedTarget]`. As in multi_object_fetch, episodes have a
 fixed length: success, which ends Language-Table's episodes, is only reported (`info["success"]`, of the last step for
 `eval/success_rate`), and the time limit ends them. Frames are the camera's whole 180x320 images resized to
-`image_size`, which squashes them about 1.8:1 horizontally at 64x64. Actions are in [-1, 1], as multi_object_fetch's,
-scaled to Language-Table's +-0.1 m moves of the arm.
+`image_size`, which squashes them about 1.8:1 horizontally for square sizes. Actions are in [-1, 1], as
+multi_object_fetch's, scaled to Language-Table's +-0.1 m moves of the arm.
 [`language_table_block4.yaml`](./configs/environment/language_table_block4.yaml) is BLOCK_4 with a fixed target and the
-dense reward, in episodes of 100 simulator steps (50 agent steps of action repeat 2), with the whole instruction from
-the first step: `cache_path: pkg://language_table/language/block4_block2block_t5.pkl` names the fork's T5 cache of the
-1728 instructions. The preset needs a SAVi model of Language-Table frames, e.g. with 7 slots (4 blocks, the arm, the
-background and a spare one):
+dense reward, in episodes of 100 simulator steps (50 agent steps of action repeat 2), with 128x128 frames (a replay
+buffer of the default 1.25M frames takes about 61 GB) and the whole instruction from the first step: `cache_path:
+pkg://language_table/language/block4_block2block_t5.pkl` names the fork's T5 cache of the 1728 instructions. The preset
+needs a SAVi model of Language-Table frames of the same size, e.g. with 7 slots (4 blocks, the arm, the background and a
+spare one):
 ```bash
 python generate_dataset.py experiment=language_table_block4 env.suite=language_table \
-    env.name=Block4_DenseBlockToBlock_FixedTarget env.max_episode_steps=50 env.action_repeat=2
-python train_autoencoder.py experiment=savi_language_table_block4 \
+    env.name=Block4_DenseBlockToBlock_FixedTarget 'env.image_size=[128,128]' env.max_episode_steps=50 env.action_repeat=2
+# At 128x128 SAVi needs about 4 times the memory of 64x64, hence batch_size 16 instead of the default 64 (raise it if
+# the GPU allows). SOLD's training also encodes every batch with SAVi at full size: check its peak memory first.
+python train_autoencoder.py experiment=savi_language_table_block4 dataset.batch_size=16 \
     dataset.path=../experiments/generate_dataset/language_table_block4 dataset.data_dir=TIMESTAMP
 # Copy its last checkpoint to checkpoints/autoencoder/savi/language_table_block4/latest.ckpt, then:
 python train_sold.py preset=language_table_block4_s5a

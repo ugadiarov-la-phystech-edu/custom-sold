@@ -55,11 +55,11 @@ def test_fixed_target_does_not_move_when_pushed():
 def test_frames_are_the_whole_camera_image_resized():
     from PIL import Image
 
-    env = make(seed=2)
+    env = make(seed=2, image_size=(128, 128))  # configs/environment/language_table_block4.yaml's size.
     obs = env.reset()
     frame = env.env.env.env.env.render()
-    assert frame.shape == (180, 320, 3)  # Language-Table's camera image, not cropped.
-    expected = np.array(Image.fromarray(frame).resize((64, 64)))  # As Pixels resizes it.
+    assert frame.shape == (180, 320, 3) and obs.shape == (3, 128, 128)  # Language-Table's camera image, not cropped.
+    expected = np.array(Image.fromarray(frame).resize((128, 128)))  # As Pixels resizes it.
     assert torch.equal(obs, torch.from_numpy(np.moveaxis(expected, -1, 0)))
 
 

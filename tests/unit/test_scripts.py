@@ -8,6 +8,7 @@ import numpy as np
 from omegaconf import OmegaConf
 import os
 import pytest
+import re
 from sold import evaluate_sold, generate_dataset
 from sold.train_autoencoder import AutoencoderModule, load_autoencoder
 import subprocess
@@ -354,7 +355,7 @@ def test_language_table_preset():
         "_target_": "sold.envs.make_env",
         "suite": "language_table",
         "name": "Block4_DenseBlockToBlock_FixedTarget",
-        "image_size": [64, 64],
+        "image_size": [128, 128],  # From the camera's 180x320 images.
         "max_episode_steps": 50,  # x action_repeat 2: 100 simulator steps.
         "action_repeat": 2,
         "seed": cfg.seed,
@@ -384,3 +385,15 @@ def test_language_table_preset():
         )
     assert baseline.model.env.instruction is None and baseline.model.language is None  # The vision-only baseline.
     assert learned.model.language.embeddings == "learned"
+
+
+def test_the_readme_records_language_table_datasets_at_the_environments_image_size():
+    """generate_dataset.py has its own env config (64x64 by default), so the README's command for the Language-Table
+    SAVi dataset must pass the size of SOLD's frames: a SAVi trained at another size cannot encode them."""
+    readme = (REPO_DIR / "README.md").read_text()
+    command = re.search(r"python generate_dataset\.py experiment=language_table_block4 (?:.*\\\n)*.*", readme)
+    assert command is not None
+    image_size = re.search(r"'env\.image_size=\[(\d+),(\d+)\]'", command.group(0))  # Quoted against globbing.
+    assert image_size is not None and "env.suite=language_table" in command.group(0)
+    config = OmegaConf.load(CONFIGS_DIR / "environment" / "language_table_block4.yaml")
+    assert [int(side) for side in image_size.groups()] == list(config.image_size) == [128, 128]
