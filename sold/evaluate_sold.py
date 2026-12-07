@@ -74,6 +74,7 @@ def evaluate(cfg: DictConfig):
                 record["success_rate"] = sum(successes) / len(successes)
             record |= {f"timing/{name}_ms": milliseconds for name, milliseconds in sold.timings.summary().items()}
             file.write(json.dumps(record) + "\n")
+        env.close()  # Each checkpoint has its own environment.
 
 
 if __name__ == "__main__":

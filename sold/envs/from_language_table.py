@@ -6,10 +6,11 @@ info["success"] instead, and the time limit ends it. Names are
 {Block4|Block8|NChooseK}_{BlockToBlock|DenseBlockToBlock} with an optional _FixedTarget (the block to push the other one
 to cannot move), e.g. Block4_DenseBlockToBlock_FixedTarget.
 
-As in multi_object_fetch, info["success"] is the success of the step's state, so an episode's (the last step's) is
-whether the task is solved when it ends. The frames are the camera's whole 180x320 images resized to image_size by
-Pixels, which squashes them anisotropically (about 1.8:1 horizontally for 64x64: 320 / 64 = 5 columns and 180 / 64 =
-2.8 rows per pixel).
+Actions are in [-1, 1], as multi_object_fetch's (SOLD's actor has std bounds for such ranges), scaled to
+Language-Table's (+-0.1 m moves of the arm's target). As in multi_object_fetch, info["success"] is the success of the
+step's state, so an episode's (the last step's) is whether the task is solved when it ends. The frames are the camera's
+whole 180x320 images resized to image_size by Pixels, which squashes them anisotropically (about 1.8:1 horizontally
+for 64x64: 320 / 64 = 5 columns and 180 / 64 = 2.8 rows per pixel).
 """
 
 import gym
@@ -47,12 +48,18 @@ def parse_name(name: str) -> tuple[str, str, bool]:
 
 class LanguageTableWrapper(gym.Wrapper):
     """Language-Table with episodes that do not end by themselves (a time limit ends them): its done, the success of
-    the instruction, is info["success"]. render() gives the last observation's frame without rendering again (resized
-    to size (height, width) if given, e.g. for videos); instruction is the episode's sentence (for
+    the instruction, is info["success"]. Actions in [-1, 1] are scaled to the environment's symmetric range.
+    render() gives the last observation's frame without rendering again (if size (height, width) is given, e.g. for
+    videos, resized to fit it with the frame's aspect ratio and even sides); instruction is the episode's sentence (for
     StaticInstruction)."""
 
     def __init__(self, env: gym.Env) -> None:
         super().__init__(env)
+        low, high = env.action_space.low, env.action_space.high
+        if not np.allclose(low, -high):
+            raise ValueError(f"Expected a symmetric action space, got [{low}, {high}].")
+        self.action_scale = high.astype(np.float32)
+        self.action_space = gym.spaces.Box(-1.0, 1.0, env.action_space.shape, np.float32)
         self._frame: np.ndarray | None = None
         self._instruction: str | None = None
 
@@ -69,7 +76,7 @@ class LanguageTableWrapper(gym.Wrapper):
         return obs
 
     def step(self, action: np.ndarray) -> tuple[dict[str, np.ndarray], float, bool, dict]:
-        obs, reward, done, info = self.env.step(action)
+        obs, reward, done, info = self.env.step(np.clip(action, -1.0, 1.0) * self.action_scale)
         self._observe(obs)
         return obs, float(reward), False, {**info, "success": bool(done)}
 
@@ -80,7 +87,8 @@ class LanguageTableWrapper(gym.Wrapper):
             raise RuntimeError("Frames are known only after a reset.")
         if size is None:
             return self._frame
-        height, width = size
+        scale = min(size[0] / self._frame.shape[0], size[1] / self._frame.shape[1])
+        height, width = (max(2, int(side * scale) // 2 * 2) for side in self._frame.shape[:2])
         return np.array(Image.fromarray(self._frame).resize((width, height), Image.BILINEAR))
 
     def _observe(self, obs: dict[str, np.ndarray]) -> None:

@@ -13,7 +13,7 @@ num_workers: 8
 
 env:
   _target_: sold.envs.make_env
-  suite: mof  # Should be "mof", "gym", or "dmcontrol".
+  suite: mof  # Should be "mof", "gym", "dmcontrol" or "language_table".
   name: ReachRed_0to4Distractors_Dense-v1
   image_size: [ 64, 64 ]
   max_episode_steps: 25

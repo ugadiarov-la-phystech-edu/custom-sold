@@ -81,6 +81,8 @@ def savi_checkpoint(tmp_path_factory):
 @pytest.mark.parametrize("save_format, num_workers", [("npz", 1), ("png", 2)])
 def test_generate_dataset(monkeypatch, tmp_path, save_format, num_workers):
     out = tmp_path / "dataset"
+    closed = []
+    monkeypatch.setattr(fakes.FakePixelEnv, "close", lambda self: closed.append(self))
     run_entry_point(
         monkeypatch,
         generate_dataset.generate_dataset,
@@ -99,6 +101,8 @@ def test_generate_dataset(monkeypatch, tmp_path, save_format, num_workers):
         assert sorted(os.listdir(out / split)) == [str(i) for i in range(count)]
     files = os.listdir(out / "train" / "0")
     assert "episode.npz" in files and (("0.png" in files) == (save_format == "png"))
+    if num_workers == 1:  # Workers close theirs in their own processes.
+        assert len(closed) == 6  # One environment per episode, closed after it.
 
 
 # --------------------------------------------------------------------------- train_autoencoder
@@ -299,6 +303,8 @@ def test_evaluate_sold_directory_without_success_info(monkeypatch, tmp_path, sol
     torch.save({**latest, "num_steps": 0}, checkpoints / "sold-steps=0-episode=0-eval_episode_return=0.0.ckpt")
     original_step = fakes.FakePixelEnv.step
     monkeypatch.setattr(fakes.FakePixelEnv, "step", lambda self, action: original_step(self, action)[:3] + ({},))
+    closed = []
+    monkeypatch.setattr(fakes.FakePixelEnv, "close", lambda self: closed.append(self))
     out = tmp_path / "eval"
     monkeypatch.chdir(tmp_path)
     run_entry_point(
@@ -315,3 +321,4 @@ def test_evaluate_sold_directory_without_success_info(monkeypatch, tmp_path, sol
     records = [json.loads(line) for line in open(out / "metrics.jsonl")]
     assert sorted(r["step"] for r in records) == [0, 24]
     assert all("success_rate" not in r for r in records)
+    assert len(closed) == 2  # Each checkpoint's environment, after its episodes.

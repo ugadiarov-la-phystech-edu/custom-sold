@@ -1,5 +1,6 @@
 """envs: wrappers, make_env for every suite, multi_object_fetch distractor sampling, dm_control adapters."""
 
+import gym
 import importlib
 import numpy as np
 import os
@@ -331,7 +332,9 @@ def test_language_table_make_env_builds_the_environment_and_wrapper_stack(table)
         render_text_in_image=False,  # The instruction must not be printed into the frames.
         fixed_target=True,
     )
-    assert env.action_space == env.unwrapped.action_space
+    # The policy acts in [-1, 1] (the actor's std bounds are for such ranges); the environment moves +-0.1 m.
+    assert env.action_space == gym.spaces.Box(-1.0, 1.0, (2,), np.float32)
+    assert env.unwrapped.action_space == gym.spaces.Box(-0.1, 0.1, (2,), np.float32)
     obs = env.reset()
     assert obs.shape == (3, 8, 6) and obs.dtype == np.uint8
 
@@ -349,6 +352,8 @@ def test_language_table_episodes_last_max_episode_steps_and_report_success(table
         successes.append(info["success"])
     assert rewards == [0.5, 2.0, 2.0, 2.0, 2.0] and successes == [False, True, True, True, True]
     assert info["TimeLimit.truncated"] and len(env.unwrapped.actions) == 10
+    env.step(torch.tensor([0.5, -2.0]))  # Scaled to the environment's range, and clipped to it.
+    assert np.allclose(env.unwrapped.actions[-1], [0.05, -0.1])
     assert isinstance(obs, torch.Tensor) and obs.shape == (3, 8, 8)
     env.reset()  # A new episode after success starts at step 0 again.
     assert not env.step(torch.zeros(2))[3]["success"]
@@ -374,7 +379,8 @@ def test_language_table_wrapper_serves_whole_frames_the_instruction_and_seeds(ta
     env.reset()
     assert wrapper.instruction == fakes.FAKE_TABLE_INSTRUCTIONS[1]
     assert np.array_equal(wrapper.render(mode="human"), wrapper.render())  # gym's Wrapper.render default mode.
-    assert env.render(size=(20, 16)).shape == (20, 16, 3)  # As evaluate_sold renders videos.
+    assert env.render(size=(20, 16)).shape == (8, 16, 3)  # Videos (evaluate_sold): the frame's 18:32, even sides.
+    assert env.render(size=(3, 3)).shape == (2, 2, 3)
     with pytest.raises(ValueError, match="rgb_array"):
         wrapper.render(mode="ansi")
     env.seed(7)
@@ -395,3 +401,12 @@ def test_language_table_suite_takes_static_instructions(table):
     assert env.instruction_ids.tolist() == [4, 5, 6, 0]
     env.reset()
     assert env.instruction_ids.tolist() == [9, 0, 0, 0]
+
+
+def test_language_table_wrapper_needs_a_symmetric_action_space(table):
+    from sold.envs.from_language_table import LanguageTableWrapper
+
+    env = fakes.FakeLanguageTable(table.blocks.LanguageTableBlockVariants.BLOCK_4)
+    env.action_space = gym.spaces.Box(0.0, 0.1, (2,), np.float32)
+    with pytest.raises(ValueError, match="symmetric action space"):
+        LanguageTableWrapper(env)

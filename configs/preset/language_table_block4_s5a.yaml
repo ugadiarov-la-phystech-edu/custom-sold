@@ -1,0 +1,22 @@
+# @package _global_
+# push_red's model and schedule on Language-Table BLOCK_4 with a fixed target block and the dense block2block reward
+# (configs/environment/language_table_block4.yaml), the whole instruction from the first step read by the heads through
+# text-as-query grounding (S5a) over the frozen T5-small embeddings of the fork's cache. SAVi: pretrained on
+# Language-Table frames first (README), frozen. Vision-only baseline: model.env.instruction=null model.language=null
+# with another experiment name.
+defaults:
+  - push_red
+  - override /environment@model.env: language_table_block4
+
+experiment: language_table_block4_fixed_dense_4layers_s5a
+
+model:
+  autoencoder:
+    checkpoint_path: ../checkpoints/autoencoder/savi/language_table_block4/latest.ckpt
+  language:
+    max_length: ${model.env.instruction.max_length}
+    embeddings: t5  # Or learned: learned embeddings of the ids.
+    cache_path: ${model.env.instruction.cache_path}  # The same cache as the environment's ids.
+    embed_dim: 32  # Learned embeddings only.
+    num_layers: 1
+    grounding_layers: 1

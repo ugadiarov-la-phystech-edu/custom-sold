@@ -20,16 +20,19 @@ def save_episode(path: str, cfg: DictConfig) -> None:
     os.mkdir(path)
     env = hydra.utils.instantiate(cfg.env)
     step_count, images, actions, rewards = 0, [], [], []
-    obs, done = env.reset(), False
-    save_image(obs)
-
-    while not done:
-        action = torch.from_numpy(env.action_space.sample().astype(np.float32))
-        obs, reward, done, _ = env.step(action)
-        step_count += 1
+    try:  # Closed after each episode: environments such as Language-Table hold a simulator connection.
+        obs, done = env.reset(), False
         save_image(obs)
-        actions.append(action.cpu().numpy())
-        rewards.append(reward)
+
+        while not done:
+            action = torch.from_numpy(env.action_space.sample().astype(np.float32))
+            obs, reward, done, _ = env.step(action)
+            step_count += 1
+            save_image(obs)
+            actions.append(action.cpu().numpy())
+            rewards.append(reward)
+    finally:
+        env.close()
 
     episode_dict = {"actions": np.stack(actions), "rewards": np.array(rewards)}
     if cfg.save_format == "npz":

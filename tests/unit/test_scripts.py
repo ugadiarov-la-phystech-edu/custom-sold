@@ -342,3 +342,45 @@ assert list(warnings.filters) == filters, [f for f in warnings.filters if f not 
     environ = {k: v for k, v in os.environ.items() if k not in ("HYDRA_FULL_ERROR", "MUJOCO_GL")}
     result = subprocess.run([sys.executable, "-c", probe], cwd=REPO_DIR, env=environ, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr[-2000:]
+
+
+def test_language_table_preset():
+    with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
+        cfg = compose("train_sold", overrides=["preset=language_table_block4_s5a"])
+        evaluate = compose("evaluate_sold", overrides=["environment@env=language_table_block4"]).env
+    model = OmegaConf.to_container(cfg.model, resolve=True)
+    cache = "pkg://language_table/language/block4_block2block_t5.pkl"
+    assert model["env"] == {
+        "_target_": "sold.envs.make_env",
+        "suite": "language_table",
+        "name": "Block4_DenseBlockToBlock_FixedTarget",
+        "image_size": [64, 64],
+        "max_episode_steps": 50,  # x action_repeat 2: 100 simulator steps.
+        "action_repeat": 2,
+        "seed": cfg.seed,
+        "instruction": {"max_length": 12, "cache_path": cache},
+    }
+    assert model["language"] == {
+        "max_length": 12,
+        "embeddings": "t5",
+        "cache_path": cache,  # The model's T5 vectors and the environment's ids come from the same cache.
+        "embed_dim": 32,
+        "num_layers": 1,
+        "grounding_layers": 1,
+    }
+    assert (
+        model["autoencoder"]["checkpoint_path"] == "../checkpoints/autoencoder/savi/language_table_block4/latest.ckpt"
+    )
+    assert cfg.experiment == "language_table_block4_fixed_dense_4layers_s5a" and cfg.num_envs == 8
+    assert model["actor"]["num_layers"] == 4 and model["max_steps"] == 20_000_000
+    assert cfg.model.env == evaluate  # Training and evaluation share the environment config.
+    with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
+        baseline = compose(
+            "train_sold",
+            overrides=["preset=language_table_block4_s5a", "model.env.instruction=null", "model.language=null"],
+        )
+        learned = compose(
+            "train_sold", overrides=["preset=language_table_block4_s5a", "model.language.embeddings=learned"]
+        )
+    assert baseline.model.env.instruction is None and baseline.model.language is None  # The vision-only baseline.
+    assert learned.model.language.embeddings == "learned"

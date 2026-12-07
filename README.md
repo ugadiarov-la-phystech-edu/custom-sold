@@ -163,6 +163,36 @@ python evaluate_sold.py environment@env=reach_multicolor checkpoint_path=PATH_TO
 After each evaluation, the figure `reward_predictor_grounding` shows which slots the instruction's word pieces (rows)
 attend to, the null token last.
 
+### Language-Table
+[Language-Table](https://github.com/google-research/language-table) in the fork
+[AntoninaKOR/language-table](https://github.com/AntoninaKOR/language-table), branch `dense-fixed-target` (with the
+dense block2block reward, fixed targets and the T5 cache of its instructions), runs in the same conda environment
+without TensorFlow:
+```bash
+pip install pybullet
+pip install --no-deps -e PATH_TO/language-table  # Its other requirements are for its own training and datasets.
+```
+(its environment's other imports, absl-py, opencv-python, scipy and six, are already in the environment).
+The environment suite `language_table` (`sold/envs/from_language_table.py`) names tasks
+`{Block4|Block8|NChooseK}_{BlockToBlock|DenseBlockToBlock}[_FixedTarget]`. As in multi_object_fetch, episodes have a
+fixed length: success, which ends Language-Table's episodes, is only reported (`info["success"]`, of the last step for
+`eval/success_rate`), and the time limit ends them. Frames are the camera's whole 180x320 images resized to
+`image_size`, which squashes them about 1.8:1 horizontally at 64x64. Actions are in [-1, 1], as multi_object_fetch's,
+scaled to Language-Table's +-0.1 m moves of the arm.
+[`language_table_block4.yaml`](./configs/environment/language_table_block4.yaml) is BLOCK_4 with a fixed target and the
+dense reward, in episodes of 100 simulator steps (50 agent steps of action repeat 2), with the whole instruction from
+the first step: `cache_path: pkg://language_table/language/block4_block2block_t5.pkl` names the fork's T5 cache of the
+1728 instructions. The preset needs a SAVi model of Language-Table frames, e.g. with 7 slots (4 blocks, the arm, the
+background and a spare one):
+```bash
+python generate_dataset.py experiment=language_table_block4 env.suite=language_table \
+    env.name=Block4_DenseBlockToBlock_FixedTarget env.max_episode_steps=50 env.action_repeat=2
+python train_autoencoder.py experiment=savi_language_table_block4 \
+    dataset.path=../experiments/generate_dataset/language_table_block4 dataset.data_dir=TIMESTAMP
+# Copy its last checkpoint to checkpoints/autoencoder/savi/language_table_block4/latest.ckpt, then:
+python train_sold.py preset=language_table_block4_s5a
+```
+
 ## Checkpoints
 Pre-trained SAVi and SOLD models are available in the [`checkpoints`](./checkpoints) directory.
 The SAVi checkpoints can be used to begin training SOLD models right away.

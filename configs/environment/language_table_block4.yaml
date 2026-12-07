@@ -1,0 +1,13 @@
+# Language-Table with its 4 blocks (the fork github.com/AntoninaKOR/language-table, branch dense-fixed-target): push the
+# named block to the named target block, which cannot move (FixedTarget), with the dense block2block reward. The
+# instruction is given whole from the first step (sold.envs.wrappers.instruction). Episodes last 100 simulator steps
+# (50 agent steps): unlike in Language-Table, success (info["success"]) does not end them (sold.envs.from_language_table).
+defaults:
+  - reach_red
+  - _self_
+
+suite: language_table
+name: Block4_DenseBlockToBlock_FixedTarget
+instruction:
+  max_length: 12  # T5 ids of the longest of the 1728 BLOCK_4 block2block instructions.
+  cache_path: pkg://language_table/language/block4_block2block_t5.pkl  # The fork's T5 cache of them.
