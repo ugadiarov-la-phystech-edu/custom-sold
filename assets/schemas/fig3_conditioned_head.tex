@@ -1,0 +1,184 @@
+\documentclass[tikz,border=8pt]{standalone}
+\input{style}
+\begin{document}
+\begin{tikzpicture}[branch/.style={circle,fill=black,inner sep=0pt,minimum size=4.5pt}]
+% Columns: the two steps' token groups at \xp and \xc, the transformer's main path at \cx, residual rails at \rail.
+\def\xp{5.0}\def\xc{10.2}\def\cx{7.6}\def\rail{11.15}
+% Rows (y).
+\def\yLang{0.6}\def\ySlot{1.9}\def\yProj{3.35}\def\yTok{4.75}\def\yJoin{5.55}
+\def\yBox{6.25}\def\yBrA{6.8}\def\yNA{7.7}\def\yAtt{9.2}\def\yRA{10.65}\def\yBrB{11.25}\def\yNB{12.1}\def\yFF{13.4}
+\def\yRB{14.65}\def\yTop{15.2}\def\yFan{15.75}\def\yRead{16.6}\def\yHead{17.95}\def\yOuts{19.3}
+
+% ======================================================================= instruction encoder (left, top to bottom)
+\def\lx{-4.9}\def\bw{6.0cm}
+\foreach \id [count=\k from 0] in {1535,8,1131,3735,0,0,0,0} {
+  \ifnum\id=0
+    \node[cell,minimum width=0.66cm,fill=white,text=pad,font=\sffamily\scriptsize] (id\k) at (\lx-2.31+0.66*\k,19.75) {0};
+  \else
+    \node[cell,minimum width=0.66cm,fill=encoder!55,font=\sffamily\scriptsize] (id\k) at (\lx-2.31+0.66*\k,19.75) {\id};
+  \fi
+}
+\node[anchor=south,font=\Large] (clab) at (\lx,20.05) {$\mathbf c$};
+\node[blk,fill=white,minimum width=\bw] (emb) at (\lx,18.45)
+  {T5-small encoder outputs $4\times512$\\[-2pt]
+   \footnotesize frozen, cached per sentence (contextual)\\[-3pt]
+   \footnotesize or learned: Embedding $32128\times32$, id 0 $\to$ zero};
+\node[blk,fill=white,minimum width=\bw,minimum height=0.95cm] (wproj) at (\lx,17.0)
+  {Linear $512\to256$\\[-2pt]\footnotesize + learned positions $8\times256$};
+\node[blk,fill=white,minimum width=\bw,minimum height=1.05cm] (wl) at (\lx,15.65)
+  {Word Layer $\times 1$\\[-2pt]\footnotesize RMSNorm, Self-Attention: 8 heads, padding masked;\\[-3pt]
+   \footnotesize RMSNorm, MLP $256\to512\to256$, SiLU; residuals};
+\node[blk,fill=norm,minimum width=\bw] (wn) at (\lx,14.35) {RMSNorm};
+\foreach \k in {0,...,7} {
+  \ifnum\k<4
+    \node[sq,fill=langvec] (w\k) at (\lx-1.4+0.4*\k,13.3) {};
+  \else
+    \node[sq,fill=black!8,draw=black!35,dashed] (w\k) at (\lx-1.4+0.4*\k,13.3) {};
+  \fi
+}
+\node[anchor=west,font=\large] (Wlab) at ($(w7.east)+(0.15,0)$) {$\mathbf W$};
+\node[anchor=east,font=\footnotesize,align=right] at ($(w0.west)+(-0.15,0)$) {word\\[-3pt]tokens};
+\draw[flow] (\lx,19.5) -- (emb.north);
+\draw[flow] (emb.south) -- (wproj.north);
+\draw[flow] (wproj.south) -- (wl.north);
+\draw[flow] (wl.south) -- (wn.north);
+\draw[flow] (wn.south) -- (\lx,13.55);
+
+% ======================================================================= grounding (left, top to bottom), x N_G
+\node[blk,fill=attn,minimum width=\bw,minimum height=0.95cm] (gsa) at (\lx,11.0)
+  {Self-Attention among the words\\[-2pt]\footnotesize RMSNorm, 8 heads, padding masked; residual};
+\node[blk,fill=attn,minimum width=\bw,minimum height=1.25cm] (gca) at (\lx,9.4)
+  {Cross-Attention: words $\to$ keys\\[-2pt]\footnotesize queries: the words; keys: the slot tokens\\[-3pt]
+   \footnotesize of step $t$ and null; RMSNorm, 8 heads; residual};
+\node[blk,fill=mlp,minimum width=\bw,minimum height=0.95cm] (gmlp) at (\lx,7.8)
+  {MLP $256\to512\to256$\\[-2pt]\footnotesize RMSNorm, SiLU; residual};
+\node[blk,fill=white,minimum width=\bw,minimum height=0.95cm] (gmean) at (\lx,6.3)
+  {Mean over the words\\[-2pt]\footnotesize padding masked};
+\node[bar,fill=langvec,minimum height=0.62cm] (gbar) at (\lx,5.1) {};
+\node[anchor=east,font=\large] at (gbar.west) {$\mathbf g_t$};
+\draw[flow] (\lx,13.05) -- (gsa.north);
+\draw[flow] (gsa.south) -- (gca.north);
+\draw[flow] (gca.south) -- (gmlp.north);
+\draw[flow] (gmlp.south) -- (gmean.north);
+\draw[flow,langvec] (gmean.south) -- (gbar.north);
+% Both panels span the widest inner block with a margin on each side (and room on the left for x N_G).
+\path let \p1=(emb.west), \p2=(wl.west), \p3=(gsa.west), \p4=(gca.west) in
+  coordinate (blockleft) at ({min(\x1,\x2,\x3,\x4)},0);
+\path let \p1=(emb.east), \p2=(wl.east), \p3=(gsa.east), \p4=(gca.east) in
+  coordinate (blockright) at ({max(\x1,\x2,\x3,\x4)},0);
+\coordinate (panelleft) at ($(blockleft)+(-1.75,0)$);
+\coordinate (panelright) at ($(blockright)+(0.45,0)$);
+\begin{scope}[on background layer]
+  \node[draw,line width=0.9pt,rounded corners=8pt,fill=encoder,
+        fit={(id0)(id7)(clab)(emb)(wn)(w0)(Wlab)(panelleft |- wn)(panelright |- wn)},inner sep=8pt,
+        label={[font=\large,anchor=south]north:Instruction Encoder}] (ie) {};
+  \node[draw,line width=0.9pt,rounded corners=8pt,fill=lang,
+        fit={(gsa)(gca)(gmlp)(gmean)(gbar)(panelleft |- gca)(panelright |- gca)},inner sep=8pt,
+        label={[font=\large,anchor=north]south:Grounding (text as query)}] (gr) {};
+\end{scope}
+\draw[decorate,decoration={brace,amplitude=5pt,mirror},line width=0.8pt]
+  ($(blockleft |- gsa.north)+(-0.3,0.05)$) -- ($(blockleft |- gmlp.south)+(-0.3,-0.05)$)
+  node[midway,left=6pt,font=\large,align=center] {$\times N_G$\\[-2pt]\footnotesize\textcolor{black!70}{$N_G=1$}};
+% The keys: the step's slot tokens (after the transformer's slot projection) and a learned null token.
+\coordinate (k0) at ($(gr.east |- gca)+(0.75,0)$);
+\node[sq,fill=slotA] (k1) at (k0) {};
+\node[sq,fill=slotB] (k2) at ($(k0)+(0.45,0)$) {};
+\node (k3) at ($(k0)+(0.9,0)$) {$\cdots$};
+\node[sq,fill=slotC] (k4) at ($(k0)+(1.35,0)$) {};
+\node[sq,fill=white,line width=1pt] (k5) at ($(k0)+(1.95,0)$) {};
+\begin{scope}[on background layer]\node[group,fit=(k1)(k5),inner sep=3pt] (keys) {};\end{scope}
+\node[anchor=north,font=\footnotesize,align=center] at (keys.south) {slot tokens of step $t$\\[-2pt](Linear slot $\to$ 256)\\[-2pt]and the learned null token};
+\node[anchor=south,font=\scriptsize,align=center,inner sep=4pt] at (keys.north -| k5) {null};
+\draw[flow] (keys.west) -- (gca.east);
+\node[note,anchor=north,align=center] at (\lx,3.55)
+  {$\mathbf W$ is encoded once per sequence; the grounding runs at every step.\\[2pt]
+   The attention and MLP output projections start at zero,\\so $\mathbf g_t$ starts as the mean of the words.\\[2pt]
+   One Instruction Encoder and Grounding in each head: reward predictor,\\
+   actor, critic (the critic's EMA target has a copy)};
+% Grounded instructions, routed under the slot sets to each step's [out] token.
+\draw[line width=0.9pt,langvec,rounded corners=4pt] (gbar.east) -- (0.6,5.1) -- (0.6,\yLang) -- (\xc+0.95,\yLang);
+
+% ======================================================================= inputs of the transformer
+\foreach \g/\gx/\lab in {p/\xp/t-1,c/\xc/t} {
+  \slotset{S\g}{(\gx-0.6,\ySlot)}
+  \node[anchor=east,font=\large] at (S\g.west) {$\mathbf S_{\lab}$};
+  \node[blk,fill=white,minimum width=1.5cm,font=\sffamily\footnotesize] (lin\g) at (\gx-0.6,\yProj)
+    {Linear\\[-3pt]slot $\to$ 256};
+  \node[plus] (add\g) at (\gx+0.95,\yProj) {};
+  \node[sq,fill=outtok,minimum size=0.42cm] (param\g) at (\gx+1.85,\yProj) {};
+  \node[anchor=north,font=\scriptsize,align=center,inner sep=2pt] at (param\g.south) {learned\\[-2pt][out]};
+  \draw[flow] (S\g.north) -- (lin\g.south);
+  \draw[flow] (param\g.west) -- (add\g.east);
+  \draw[flow,langvec] (\gx+0.95,\yLang) -- (add\g.south);
+  \node[anchor=west,font=\normalsize,text=langvec] at (\gx+0.95,\yLang+0.55) {$\mathbf g_{\lab}$};
+  % The step's tokens: K slot tokens and its [out] token.
+  \node[sq,fill=slotA] (\g1) at (\gx-1.15,\yTok) {};
+  \node[sq,fill=slotB] (\g2) at (\gx-0.7,\yTok) {};
+  \node (\g3) at (\gx-0.25,\yTok) {$\cdots$};
+  \node[sq,fill=slotC] (\g4) at (\gx+0.2,\yTok) {};
+  \node[sq,fill=outtok,line width=1pt] (\g5) at (\gx+0.95,\yTok) {};
+  \begin{scope}[on background layer]\node[group,fit=(\g1)(\g5),inner sep=3pt] (tok\g) {};\end{scope}
+  \draw[flow] (lin\g.north) -- (lin\g.north |- tok\g.south);
+  \draw[flow] (add\g.north) -- (\g5.south);
+  \draw[line width=0.9pt] (tok\g.north) -- (tok\g.north |- 0,\yJoin);
+}
+\node at (\cx,\yTok) {$\cdots$};
+\node[anchor=west,font=\footnotesize,align=left] at ($(tokc.east)+(0.25,0)$) {steps $\le t$:\\[-2pt]one sequence};
+% The steps' tokens join into one sequence.
+\draw[line width=0.9pt] (tokp.north |- 0,\yJoin) -- (tokc.north |- 0,\yJoin);
+\draw[flow] (\cx,\yJoin) -- (\cx,\yBox);
+
+% ======================================================================= transformer layers (pre-norm), x N_L
+\tikzset{layer/.style={blk,minimum width=6.2cm,minimum height=0.62cm}}
+\node[layer,fill=norm] (n1) at (\cx,\yNA) {RMSNorm};
+\node[layer,fill=attn,minimum height=1.25cm] (att) at (\cx,\yAtt)
+  {Masked Multi-Head Self-Attention\\[-2pt]\footnotesize 8 heads, causal over steps,\\[-3pt]
+   \footnotesize ALiBi biases instead of positional encoding};
+\node[plus] (r1) at (\cx,\yRA) {};
+\node[layer,fill=norm] (n2) at (\cx,\yNB) {RMSNorm};
+\node[layer,fill=mlp,minimum height=0.95cm] (ff) at (\cx,\yFF)
+  {MLP\\[-2pt]\footnotesize Linear $256\to512$, SiLU, Linear $512\to256$};
+\node[plus] (r2) at (\cx,\yRB) {};
+% Main path.
+\draw[flow] (\cx,\yBox) -- (n1.south);
+\draw[flow] (n1.north) -- (att.south);
+\draw[flow] (att.north) -- (r1.south);
+\draw[flow] (r1.north) -- (n2.south);
+\draw[flow] (n2.north) -- (ff.south);
+\draw[flow] (ff.north) -- (r2.south);
+% Residual connections: from a branch point on the main path, up a rail beside the blocks, into the sum.
+\node[branch] at (\cx,\yBrA) {};
+\node[branch] at (\cx,\yBrB) {};
+\draw[flow,rounded corners=5pt] (\cx,\yBrA) -- (\rail,\yBrA) -- (\rail,\yRA) -- (r1.east);
+\draw[flow,rounded corners=5pt] (\cx,\yBrB) -- (\rail,\yBrB) -- (\rail,\yRB) -- (r2.east);
+\begin{scope}[on background layer]
+  \node[draw,line width=1.2pt,rounded corners=14pt,fill=block,fit={(\cx-3.75,\yBox) (\rail+0.45,\yTop)},inner sep=0pt]
+    (tf) {};
+\end{scope}
+\node[anchor=north west,font=\Large] at ($(tf.north west)+(0.25,-0.15)$) {$\times N_L$};
+\node[anchor=north west,font=\footnotesize,text=black!70] at ($(tf.north west)+(0.3,-0.8)$) {$N_L = 4$};
+
+% ======================================================================= readout and head MLP
+\draw[line width=0.9pt] (\cx,\yTop) -- (\cx,\yFan);
+\draw[line width=0.9pt] (\xp+0.95,\yFan) -- (\xc+0.95,\yFan);
+\foreach \g/\gx in {q/\xp,d/\xc} {
+  \node[sq,fill=slotA,opacity=0.3] at (\gx-1.15,\yRead) {};
+  \node[sq,fill=slotB,opacity=0.3] at (\gx-0.7,\yRead) {};
+  \node[opacity=0.3] at (\gx-0.25,\yRead) {$\cdots$};
+  \node[sq,fill=slotC,opacity=0.3] at (\gx+0.2,\yRead) {};
+  \node[sq,fill=outtok,line width=1pt] (\g5) at (\gx+0.95,\yRead) {};
+  \draw[flow] (\gx+0.95,\yFan) -- (\g5.south);
+}
+\node at (\cx,\yRead) {$\cdots$};
+\node[anchor=west,font=\footnotesize,align=left] at ($(d5.east)+(0.3,0)$) {each step's [out] token\\[-2pt]is read out};
+\node[blk,fill=mlp,minimum width=6.2cm,minimum height=0.95cm] (head) at (\cx,\yHead)
+  {Head MLP\\[-2pt]\footnotesize Linear $256\to512$, RMSNorm, SiLU, Linear};
+\draw[flow] (q5.north) -- (q5.north |- head.south);
+\draw[flow] (d5.north) -- (d5.north |- head.south);
+\node[align=center,font=\normalsize,anchor=south] (outs) at (\cx,\yOuts)
+  {\textcolor{reward}{reward predictor}: two-hot, 255 bins \quad
+   \textcolor{value}{critic}: two-hot, 255 bins \quad
+   \textcolor{action}{actor}: Normal$(\tanh\mu,\ \sigma\in[0.1,1])$};
+\draw[flow] (head.north) -- (outs.south);
+\end{tikzpicture}
+\end{document}

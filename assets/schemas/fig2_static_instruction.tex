@@ -1,0 +1,122 @@
+\documentclass[tikz,border=6pt]{standalone}
+\input{style}
+\begin{document}
+\begin{tikzpicture}
+\tikzset{mc/.style={cell,minimum width=1.02cm,minimum height=0.52cm}}
+\node[font=\bfseries] at (0.00,0.75) {step $t$};
+\node[font=\bfseries] at (1.55,0.75) {episode};
+\node[font=\bfseries] at (7.27,1.30) {instruction ids $\mathbf c$ stored with the frame $\mathbf X_t$};
+\node[font=\scriptsize,text=pad] at (3.70,0.75) {0};
+\node[font=\scriptsize,text=pad] at (4.72,0.75) {1};
+\node[font=\scriptsize,text=pad] at (5.74,0.75) {2};
+\node[font=\scriptsize,text=pad] at (6.76,0.75) {3};
+\node[font=\scriptsize,text=pad] at (7.78,0.75) {4};
+\node[font=\scriptsize,text=pad] at (8.80,0.75) {5};
+\node[font=\scriptsize,text=pad] at (9.82,0.75) {6};
+\node[font=\scriptsize,text=pad] at (10.84,0.75) {7};
+\node at (0.00,0.00) {0};
+\node at (1.55,0.00) {A};
+\node[mc,fill=encoder!55] at (3.70,0.00) {reach};
+\node[mc,fill=encoder!55] at (4.72,0.00) {the};
+\node[mc,fill=encoder!55] at (5.74,0.00) {red};
+\node[mc,fill=encoder!55] at (6.76,0.00) {object};
+\node[mc,fill=white,text=pad] at (7.78,0.00) {0};
+\node[mc,fill=white,text=pad] at (8.80,0.00) {0};
+\node[mc,fill=white,text=pad] at (9.82,0.00) {0};
+\node[mc,fill=white,text=pad] at (10.84,0.00) {0};
+\node at (0.00,-0.56) {1};
+\node at (1.55,-0.56) {A};
+\node[mc,fill=encoder!55] at (3.70,-0.56) {reach};
+\node[mc,fill=encoder!55] at (4.72,-0.56) {the};
+\node[mc,fill=encoder!55] at (5.74,-0.56) {red};
+\node[mc,fill=encoder!55] at (6.76,-0.56) {object};
+\node[mc,fill=white,text=pad] at (7.78,-0.56) {0};
+\node[mc,fill=white,text=pad] at (8.80,-0.56) {0};
+\node[mc,fill=white,text=pad] at (9.82,-0.56) {0};
+\node[mc,fill=white,text=pad] at (10.84,-0.56) {0};
+\node at (0.00,-1.12) {2};
+\node at (1.55,-1.12) {A};
+\node[mc,fill=encoder!55] at (3.70,-1.12) {reach};
+\node[mc,fill=encoder!55] at (4.72,-1.12) {the};
+\node[mc,fill=encoder!55] at (5.74,-1.12) {red};
+\node[mc,fill=encoder!55] at (6.76,-1.12) {object};
+\node[mc,fill=white,text=pad] at (7.78,-1.12) {0};
+\node[mc,fill=white,text=pad] at (8.80,-1.12) {0};
+\node[mc,fill=white,text=pad] at (9.82,-1.12) {0};
+\node[mc,fill=white,text=pad] at (10.84,-1.12) {0};
+\node at (0.00,-1.63) {$\vdots$};
+\node at (1.55,-1.63) {$\vdots$};
+\node at (7.27,-1.63) {$\vdots$};
+\node at (0.00,-2.24) {18};
+\node at (1.55,-2.24) {A};
+\node[mc,fill=encoder!55] at (3.70,-2.24) {reach};
+\node[mc,fill=encoder!55] at (4.72,-2.24) {the};
+\node[mc,fill=encoder!55] at (5.74,-2.24) {red};
+\node[mc,fill=encoder!55] at (6.76,-2.24) {object};
+\node[mc,fill=white,text=pad] at (7.78,-2.24) {0};
+\node[mc,fill=white,text=pad] at (8.80,-2.24) {0};
+\node[mc,fill=white,text=pad] at (9.82,-2.24) {0};
+\node[mc,fill=white,text=pad] at (10.84,-2.24) {0};
+\node at (0.00,-2.75) {$\vdots$};
+\node at (1.55,-2.75) {$\vdots$};
+\node at (7.27,-2.75) {$\vdots$};
+\node at (0.00,-3.36) {49};
+\node at (1.55,-3.36) {A};
+\node[mc,fill=encoder!55] at (3.70,-3.36) {reach};
+\node[mc,fill=encoder!55] at (4.72,-3.36) {the};
+\node[mc,fill=encoder!55] at (5.74,-3.36) {red};
+\node[mc,fill=encoder!55] at (6.76,-3.36) {object};
+\node[mc,fill=white,text=pad] at (7.78,-3.36) {0};
+\node[mc,fill=white,text=pad] at (8.80,-3.36) {0};
+\node[mc,fill=white,text=pad] at (9.82,-3.36) {0};
+\node[mc,fill=white,text=pad] at (10.84,-3.36) {0};
+\node at (0.00,-3.92) {0};
+\node at (1.55,-3.92) {B};
+\node[mc,fill=parse!70] at (3.70,-3.92) {reach};
+\node[mc,fill=parse!70] at (4.72,-3.92) {the};
+\node[mc,fill=parse!70] at (5.74,-3.92) {dodge};
+\node[mc,fill=parse!70] at (6.76,-3.92) {r};
+\node[mc,fill=parse!70] at (7.78,-3.92) {blue};
+\node[mc,fill=parse!70] at (8.80,-3.92) {object};
+\node[mc,fill=white,text=pad] at (9.82,-3.92) {0};
+\node[mc,fill=white,text=pad] at (10.84,-3.92) {0};
+\node at (0.00,-4.48) {1};
+\node at (1.55,-4.48) {B};
+\node[mc,fill=parse!70] at (3.70,-4.48) {reach};
+\node[mc,fill=parse!70] at (4.72,-4.48) {the};
+\node[mc,fill=parse!70] at (5.74,-4.48) {dodge};
+\node[mc,fill=parse!70] at (6.76,-4.48) {r};
+\node[mc,fill=parse!70] at (7.78,-4.48) {blue};
+\node[mc,fill=parse!70] at (8.80,-4.48) {object};
+\node[mc,fill=white,text=pad] at (9.82,-4.48) {0};
+\node[mc,fill=white,text=pad] at (10.84,-4.48) {0};
+\node at (0.00,-4.99) {$\vdots$};
+\node at (1.55,-4.99) {$\vdots$};
+\node at (7.27,-4.99) {$\vdots$};
+\draw[line width=1pt,dashed,black!60] (-0.50,-3.64) -- (11.45,-3.64);
+\node[note,anchor=west,inner sep=2pt] at (11.91,-3.64) {reset: a new instruction};
+\draw[decorate,decoration={brace,amplitude=4pt,mirror},line width=0.7pt]
+  (-0.55,0.25) -- (-0.55,-3.61) node[midway,left=5pt,note,align=right] {A: `reach the\\red object'\\(50 steps)};
+\draw[decorate,decoration={brace,amplitude=4pt,mirror},line width=0.7pt]
+  (-0.55,-3.67) -- (-0.55,-5.29) node[midway,left=5pt,note,align=right] {B: `reach the\\dodger blue object'};
+\draw[outtok,line width=1.4pt,rounded corners=2pt] (3.13,-0.30) rectangle (11.41,-0.82);
+\draw[decorate,decoration={brace,amplitude=4pt},line width=0.7pt]
+  (12.01,-0.31) -- (12.01,-2.49) node[midway,right=6pt,note,align=left,text width=6.2cm] {a training sequence: 18 steps (3 context, 15 imagined) within one episode; it reads the ids
+  of its first step, outlined: \texttt{batch["instruction"][:, 0]}};
+\node[draw,line width=0.8pt,rounded corners=5pt,fill=inset,anchor=north west,text width=8.2cm,
+  font=\sffamily\footnotesize,align=left,inner sep=6pt] (cache) at (12.51,-3.98) {%
+  \textbf{\normalsize T5 cache} (\texttt{sold/utils/t5\_cache.py}): for each sentence, its T5 ids and the frozen T5-small
+  encoder outputs (one 512-d vector per id):\\[3pt]
+  \texttt{reach the red object}\,$\to$\,[1535, 8, 1131, 3735]\quad$4\times512$\\\texttt{reach the dodger blue object}\,$\to$\,[1535, 8, 26841, 52, 1692, 3735]\quad$6\times512$\\[3pt]
+  The outputs are contextual: \texttt{red} differs between `reach the red object' and `push the red object'
+  (cosine 0.86).\\[3pt]
+  multi\_object\_fetch's \texttt{language/embeds.pkl}: 375 sentences; Reach, Push and Pick Multicolor's take 4 to 8
+  ids (max\_length 8), Stack's up to 13 (max\_length 13). Language-Table BLOCK\_4: the fork's
+  \texttt{block4\_block2block\_t5.pkl}, 1728 sentences, max\_length 12.};
+\node[note,anchor=north west,text width=12.46cm] at (-0.60,-5.50) {%
+  The instruction is chosen at every reset and given whole from the first step: \texttt{StaticInstruction} looks up its
+  ids in the cache and pads them with 0 to max\_length. Some words take two ids (\texttt{dodger} = \texttt{dodge} +
+  \texttt{r}), so these instructions have 4 to 8 ids. Every step stored in the replay buffer carries its episode's ids;
+  with several environments, each restarts on its own and gets its own instruction.};
+\end{tikzpicture}
+\end{document}

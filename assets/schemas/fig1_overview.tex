@@ -1,0 +1,132 @@
+\documentclass[tikz,border=8pt]{standalone}
+\input{style}
+\begin{document}
+\begin{tikzpicture}[branch/.style={circle,fill=black,inner sep=0pt,minimum size=4.5pt}]
+% Rows (y) shared by the steps, the instruction column and the imagination inset.
+\def\yTok{-1.3}\def\yImg{1.03}\def\yEnc{3.4}\def\ySlot{5.2}\def\yBus{6.2}\def\yGr{7.35}\def\yG{8.75}
+\def\ySat{10.1}\def\yOut{11.7}
+\def\step{6.8}
+% ======================================================================= the instruction: whole, from the reset
+\def\ix{-4.9}
+\def\words{{"reach","the","red","object"}}
+\foreach \k in {0,...,7} {
+  \pgfmathsetmacro{\ky}{\yImg+1.26-0.36*\k}
+  \ifnum\k<4
+    \pgfmathsetmacro{\kw}{\words[\k]}
+    \node[cell,fill=encoder!55,minimum width=1.3cm,minimum height=0.36cm,font=\sffamily\scriptsize] (c\k) at (\ix,\ky) {\kw};
+  \else
+    \node[cell,fill=white,minimum width=1.3cm,minimum height=0.36cm,text=pad,font=\sffamily\scriptsize] (c\k) at (\ix,\ky) {0};
+  \fi
+}
+\begin{scope}[on background layer]\node[group,fit=(c0)(c7),inner sep=3pt] (ids) {};\end{scope}
+\node[anchor=east,font=\Large] at (ids.west) {$\mathbf{c}$};
+\node[font=\ttfamily\normalsize,anchor=base] (sentence) at (\ix,\yTok-0.12) {`reach the red object'};
+\node[encoderup=1.45cm,fill=encoder,minimum height=0.85cm,font=\sffamily\normalsize] (ie) at (\ix,\yEnc)
+  {Instruction\\[-3pt]Encoder};
+% The encoded words W: one token per id, the padding masked.
+\foreach \k in {0,...,7} {
+  \pgfmathsetmacro{\kx}{\ix-1.05+0.3*\k}
+  \ifnum\k<4
+    \node[sq,fill=langvec,minimum width=0.24cm,minimum height=0.55cm] (w\k) at (\kx,\ySlot) {};
+  \else
+    \node[sq,fill=black!8,draw=black!35,dashed,minimum width=0.24cm,minimum height=0.55cm] (w\k) at (\kx,\ySlot) {};
+  \fi
+}
+\begin{scope}[on background layer]\node[group,fit=(w0)(w7),inner sep=3pt] (W) {};\end{scope}
+\node[anchor=east,font=\Large] at (W.west) {$\mathbf{W}$};
+\draw[flow] (sentence.north) -- (ids.south);
+\draw[flow] (ids.north) -- (ie.south);
+\draw[flow] (ie.north) -- (W.south);
+\node[note,anchor=north,align=center] at (\ix,\yTok-0.5) {the whole instruction,\\given at the reset};
+% ======================================================================= steps t = 0..3
+\foreach \t in {0,1,2,3} {
+  \pgfmathsetmacro{\x}{\step*\t}
+  \pgfmathsetmacro{\vx}{\x-1.25}
+  \pgfmathsetmacro{\gx}{\x+1.55}
+  \node[draw,line width=0.8pt,inner sep=0pt] (img\t) at (\vx,\yImg)
+    {\includegraphics[width=1.85cm]{frames/frame_\t.png}};
+  \node[anchor=east,font=\Large] at (img\t.west) {$\mathbf{X}_{\t}$};
+  \node[encoderup=1.45cm,fill=parse,minimum height=0.85cm] (savi\t) at (\vx,\yEnc)
+    {SAVi\,\raisebox{1pt}{\scriptsize\faLock}};
+  \slotset{S\t}{(\vx,\ySlot)}
+  \node[anchor=east,font=\Large] at (S\t.west) {$\mathbf{S}_{\t}$};
+  \draw[flow] (img\t.north) -- (savi\t.south);
+  \draw[flow] (savi\t.north) -- (S\t.south);
+  % Grounding: the words attend over the step's slots (and a null token); their mean is g_t.
+  \node[blk,fill=lang,minimum width=2.35cm,minimum height=0.95cm] (gr\t) at (\gx,\yGr)
+    {Grounding\\[-3pt]\footnotesize words $\to$ slots};
+  \node[bar,fill=langvec,minimum height=0.62cm] (g\t) at (\gx,\yG) {};
+  \node[anchor=west,font=\Large] at (g\t.east) {$\mathbf{g}_{\t}$};
+  \draw[flow,langvec] (\gx,\yBus) -- (gr\t.south);
+  \draw[flow,langvec] (gr\t.north) -- (g\t.south);
+}
+% The words W, the same at every step, run along a bus to every step's grounding.
+\draw[line width=0.9pt,langvec,rounded corners=4pt] (W.north) -- (\ix,\yBus) -- (\step*3+1.55,\yBus);
+\foreach \t in {0,1,2,3} \node[circle,fill=langvec,inner sep=0pt,minimum size=4.5pt] at (\step*\t+1.55,\yBus) {};
+% ======================================================================= heads
+\pgfmathsetmacro{\mid}{(\step*3+1.55+1.2-2.25)/2}
+\node[blk,fill=predict,line width=1pt,minimum height=1.05cm,minimum width=25.45cm,rounded corners=6pt,
+      font=\sffamily\Large] (sat) at (\mid,\ySat)
+  {Slot Aggregation Transformer \;\normalsize($\mathbf g_t$ joins step $t$'s [out] token; one per head: reward predictor,
+   actor, critic and its EMA target; causal over steps)};
+\foreach \t in {0,1,2,3} {
+  \pgfmathsetmacro{\x}{\step*\t}
+  \pgfmathsetmacro{\vx}{\x-1.25}
+  \pgfmathsetmacro{\gx}{\x+1.55}
+  % The slots go to the heads (cutting the words' bus) and, from a branch point, to the grounding.
+  \draw[flow,preaction={draw,white,line width=5pt,-}] (S\t.north) -- (\vx,\ySat-0.53);
+  \node[branch] at (\vx,\yGr) {};
+  \draw[flow] (\vx,\yGr) -- (gr\t.west);
+  \draw[flow,langvec] (g\t.north) -- (\gx,\ySat-0.53);
+  \node[font=\large,anchor=base] (out\t) at (\x+0.15,\yOut)
+    {$\textcolor{reward}{\hat r_{\t}}\;\;\textcolor{action}{\mathbf a_{\t}}\;\;\textcolor{value}{v_{\t}}$};
+  \draw[flow] (\x+0.15,\ySat+0.53) -- (\x+0.15,\yOut-0.18);
+}
+\node[note,anchor=north,align=center] at (\mid,\yTok-0.6)
+  {The instruction's T5 ids $\mathbf c$ are the same at every step of an episode and are stored with each frame
+   $\mathbf X_t$ in the replay buffer.\\
+   Each head encodes them into word tokens $\mathbf W$ with its own Instruction Encoder, and grounds them in every
+   step's slots with its own Grounding.\\
+   SAVi (frozen, or fine-tuned with \texttt{finetune\_autoencoder}) and the dynamics model see only images (and
+   actions). The instruction enters only the heads, through $\mathbf g_t$.};
+% ======================================================================= imagination inset
+\begin{scope}[shift={(25.3,0)}]
+  \node[font=\large,anchor=base] at (2.85,\yOut+0.2) {Imagination (training)};
+  \node[note,anchor=north,align=center] at (2.85,\yOut-0.05)
+    {imagined steps are grounded with the same words $\mathbf W$:\\
+     the sequence's instruction does not change};
+  \slotset{Si}{(0,\ySlot)}
+  \node[anchor=east,font=\Large] at (Si.west) {$\mathbf{S}_{\le t}$};
+  \node[blk,fill=predict,minimum width=2.1cm,minimum height=0.95cm] (ocvp) at (0,\yEnc)
+    {OCVP dynamics\\[-2pt]\footnotesize slots + actions};
+  \draw[flow] (Si.south) -- (ocvp.north);
+  \slotset{Sh1}{(1.95,\yImg)}
+  \slotset{Sh2}{(4.55,\yImg)}
+  \node[anchor=north,font=\Large] at (Sh1.south) {$\hat{\mathbf{S}}_{t+1}$};
+  \node[anchor=north,font=\Large] at (Sh2.south) {$\hat{\mathbf{S}}_{t+2}$};
+  \node[font=\bfseries] at (6.35,\yImg) {$\cdots$};
+  \draw[dashflow] (ocvp.south) |- (Sh1.west);
+  \draw[dashflow] (Sh1.east) -- (Sh2.west);
+  \node[blk,fill=predict,minimum width=5.4cm,minimum height=1.05cm] (headi) at (3.85,\ySat) {heads};
+  \node[anchor=east,font=\large,text=langvec] (Wi) at (-0.55,\yBus) {$\mathbf{W}$};
+  \draw[line width=0.9pt,langvec] (Wi.east) -- (5.75,\yBus);
+  \foreach \k/\xx in {1/1.95,2/4.55} {
+    \pgfmathsetmacro{\gxx}{\xx+1.2}
+    \node[blk,fill=lang,minimum width=1.3cm,minimum height=0.8cm,font=\sffamily\footnotesize] (gri\k) at (\gxx,\yGr)
+      {Grounding};
+    \node[bar,fill=langvec,minimum height=0.62cm] (gi\k) at (\gxx,\yG) {};
+    \node[anchor=west,font=\large] at (gi\k.east) {$\mathbf{g}_{t+\k}$};
+    \node[circle,fill=langvec,inner sep=0pt,minimum size=4.5pt] at (\gxx,\yBus) {};
+    \draw[flow,langvec] (\gxx,\yBus) -- (gri\k.south);
+    \draw[flow,langvec] (gri\k.north) -- (gi\k.south);
+    \draw[flow,langvec] (gi\k.north) -- (\gxx,\ySat-0.53);
+    \draw[flow,preaction={draw,white,line width=5pt,-}] (Sh\k.north) -- (\xx,\ySat-0.53);
+    \node[branch] at (\xx,\yGr) {};
+    \draw[flow] (\xx,\yGr) -- (gri\k.west);
+  }
+  \begin{scope}[on background layer]
+    \node[draw,dashed,line width=1pt,rounded corners=6pt,fill=inset!50,fit={(-1.6,\yTok-0.3) (7.3,\yOut+0.75)}] {};
+  \end{scope}
+\end{scope}
+\end{tikzpicture}
+\end{document}
