@@ -1,0 +1,103 @@
+\documentclass[tikz,border=8pt]{standalone}
+\input{style}
+\begin{document}
+\begin{tikzpicture}
+% Rows (y) shared by the steps and the imagination inset.
+\def\yTok{-1.4}\def\yImg{1.03}\def\yEnc{3.55}\def\ySlot{5.3}\def\ySat{7.15}\def\yOut{8.75}
+\def\step{6.8}
+% Steps t = 0..3: the instruction "reach the red object" is heard one token per step.
+\def\words{{"reach","the","red","object"}}
+\foreach \t in {0,1,2,3} {
+  \pgfmathsetmacro{\x}{\step*\t}
+  \pgfmathsetmacro{\vx}{\x-1.65}
+  \pgfmathsetmacro{\tx}{\x+1.65}
+  % ---------------------------------------------------------------- visual stream
+  \node[draw,line width=0.8pt,inner sep=0pt] (img\t) at (\vx,\yImg)
+    {\includegraphics[width=1.85cm]{frames/frame_\t.png}};
+  \node[anchor=east,font=\Large] at (img\t.west) {$\mathbf{X}_{\t}$};
+  \node[encoderup=1.45cm,fill=parse,minimum height=0.85cm] (savi\t) at (\vx,\yEnc)
+    {SAVi\,\raisebox{1pt}{\scriptsize\faLock}};
+  \slotset{S\t}{(\vx,\ySlot)}
+  \node[anchor=east,font=\Large] at (S\t.west) {$\mathbf{S}_{\t}$};
+  \draw[flow] (img\t.north) -- (savi\t.south);
+  \draw[flow] (savi\t.north) -- (S\t.south);
+  % ---------------------------------------------------------------- text stream
+  \pgfmathsetmacro{\w}{\words[\t]}
+  \foreach \k in {0,1,2,3} {
+    \pgfmathtruncatemacro{\heard}{\k<=\t}
+    \pgfmathsetmacro{\kw}{\words[\k]}
+    \pgfmathsetmacro{\ky}{\yImg+0.82-0.48*\k}
+    \ifnum\k=\t
+      \node[cell,fill=encoder,minimum width=1.25cm,line width=1.3pt] (m\t-\k) at (\tx,\ky) {\kw};
+    \else\ifnum\heard=1
+      \node[cell,fill=encoder!45,minimum width=1.25cm] (m\t-\k) at (\tx,\ky) {\kw};
+    \else
+      \node[cell,fill=white,minimum width=1.25cm,text=pad] (m\t-\k) at (\tx,\ky) {0};
+    \fi\fi
+  }
+  \node[font=\footnotesize,text=pad,inner sep=1pt] (mdots\t) at (\tx,\yImg-1.02) {$\vdots$};
+  \begin{scope}[on background layer]
+    \node[group,fit=(m\t-0)(mdots\t),inner sep=3pt] (mem\t) {};
+  \end{scope}
+  \node[anchor=west,font=\Large] at (mem\t.east) {$\mathbf{m}_{\t}$};
+  \node[font=\ttfamily\large,anchor=base] (w\t) at (\tx,\yTok-0.12) {`\w'};
+  \node[encoderup=1.45cm,fill=encoder,minimum height=0.85cm,font=\sffamily\normalsize] (le\t) at (\tx,\yEnc)
+    {Language\\[-3pt]Encoder};
+  \node[bar,fill=langvec,minimum height=0.62cm] (l\t) at (\tx,\ySlot) {};
+  \node[anchor=west,font=\Large] at (l\t.east) {$\bm{\ell}_{\t}$};
+  \draw[flow] (w\t.north) -- (mem\t.south);
+  \draw[flow] (mem\t.north) -- (le\t.south);
+  \draw[flow] (le\t.north) -- (l\t.south);
+}
+% ---------------------------------------------------------------- heads
+\pgfmathsetmacro{\mid}{1.5*\step}
+\node[blk,fill=predict,line width=1pt,minimum height=1.05cm,minimum width=25.6cm,rounded corners=6pt,
+      font=\sffamily\Large] (sat) at (\mid,\ySat)
+  {Slot Aggregation Transformer \;\normalsize(reward predictor, actor, critic and its EMA target: one each;
+   causal over steps)};
+\foreach \t in {0,1,2,3} {
+  \pgfmathsetmacro{\x}{\step*\t}
+  \draw[flow] (S\t.north) -- (S\t.north |- sat.south);
+  \draw[flow,langvec] (l\t.north) -- (l\t.north |- sat.south);
+  \node[font=\large,anchor=base] (out\t) at (\x,\yOut)
+    {$\textcolor{reward}{\hat r_{\t}}\;\;\textcolor{action}{\mathbf a_{\t}}\;\;\textcolor{value}{v_{\t}}$};
+  \draw[flow] (\x,\ySat+0.53) -- (\x,\yOut-0.18);
+}
+% Row labels on the left.
+\node[note,anchor=east,align=right] at (-3.6,\yTok) {streamed token\\(one per step)};
+\node[note,anchor=east,align=right] at (-3.6,\yImg) {observation};
+\node[note,anchor=north,align=center] at (\mid,\yTok-0.75)
+  {Each step's frame $\mathbf X_t$ and instruction memory $\mathbf m_t$ are stored together in the replay buffer.\\
+   SAVi and the dynamics model see only images. The instruction enters only the heads, through $\bm\ell_t$.};
+% ---------------------------------------------------------------- imagination inset
+\begin{scope}[shift={(26.95,0)}]
+  \node[font=\large,anchor=base] at (2.75,\yOut+0.2) {Imagination (training)};
+  \node[note,anchor=north,align=center] at (2.75,\yOut-0.05)
+    {imagined step $t{+}k$ reads the stored memory\\$\mathbf m_{t+k}$ of the same window step\\
+     (the stream does not depend on the actions)};
+  \slotset{Si}{(0,\ySlot)}
+  \node[anchor=east,font=\Large] at (Si.west) {$\mathbf{S}_{\le t}$};
+  \node[blk,fill=predict,minimum width=2.1cm,minimum height=0.95cm] (ocvp) at (0,\yEnc)
+    {OCVP dynamics\\[-2pt]\footnotesize slots + actions};
+  \draw[flow] (Si.south) -- (ocvp.north);
+  \slotset{Sh1}{(2.3,\yImg)}
+  \slotset{Sh2}{(4.6,\yImg)}
+  \node[anchor=north,font=\Large] at (Sh1.south) {$\hat{\mathbf{S}}_{t+1}$};
+  \node[anchor=north,font=\Large] at (Sh2.south) {$\hat{\mathbf{S}}_{t+2}$};
+  \node[font=\bfseries] at (5.65,\yImg) {$\cdots$};
+  \draw[dashflow] (ocvp.south) |- (Sh1.west);
+  \draw[dashflow] (Sh1.east) -- (Sh2.west);
+  \node[blk,fill=predict,minimum width=4.4cm,minimum height=1.05cm] (headi) at (3.45,\ySat-0.35) {heads};
+  \foreach \k/\xx in {1/3.05,2/5.35} {
+    \node[bar,fill=langvec,minimum height=0.62cm] (li\k) at (\xx,\yEnc) {};
+    \node[anchor=west,font=\large] at (li\k.east) {$\bm{\ell}_{t+\k}$};
+    \draw[flow,langvec] (li\k.north) -- (li\k.north |- headi.south);
+  }
+  \draw[flow] (Sh1.north) -- (Sh1.north |- headi.south);
+  \draw[flow] (Sh2.north) -- (Sh2.north |- headi.south);
+  \begin{scope}[on background layer]
+    \node[draw,dashed,line width=1pt,rounded corners=6pt,fill=inset!50,fit={(-1.55,\yTok-0.3) (6.95,\yOut+0.75)}] {};
+  \end{scope}
+\end{scope}
+\end{tikzpicture}
+\end{document}

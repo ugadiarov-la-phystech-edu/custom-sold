@@ -1,0 +1,61 @@
+% Shared look of the schemas (after TextOCVP's figures): Fira Sans, pastel blocks, dashed slot sets.
+\usepackage[sfdefault,lining]{FiraSans}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,bm}
+\usepackage{fontawesome5}
+\usepackage{tikz}
+\usetikzlibrary{positioning,shapes.geometric,arrows.meta,calc,fit,backgrounds,decorations.pathreplacing}
+
+\definecolor{encoder}{HTML}{EED5F7}    % text encoder (purple)
+\definecolor{parse}{HTML}{B8D8A9}      % scene parsing / SAVi (green)
+\definecolor{render}{HTML}{A4C2F4}     % decoder (blue)
+\definecolor{predict}{HTML}{FFF2CC}    % prediction box (light yellow)
+\definecolor{norm}{HTML}{FFE69A}       % RMSNorm (yellow)
+\definecolor{mlp}{HTML}{9FC5E8}        % MLP (blue)
+\definecolor{attn}{HTML}{B6D7A8}       % self-attention (green)
+\definecolor{lang}{HTML}{F4CCCC}       % language-specific parts (pink)
+\definecolor{block}{HTML}{EDEADF}      % transformer block background
+\definecolor{inset}{HTML}{F2F2F2}      % inset background
+\definecolor{slotA}{HTML}{EAD1DC}
+\definecolor{slotB}{HTML}{C9DAF8}
+\definecolor{slotC}{HTML}{D9EAD3}
+\definecolor{outtok}{HTML}{E06666}     % [out] token (red)
+\definecolor{langvec}{HTML}{C27BA0}    % encoded instruction l_t (purple)
+\definecolor{reward}{HTML}{E6B800}
+\definecolor{value}{HTML}{E69138}
+\definecolor{action}{HTML}{CC0000}
+\definecolor{pad}{HTML}{999999}
+
+\tikzset{
+  >={Latex[length=2.2mm,width=1.8mm]},
+  every node/.style={font=\sffamily},
+  flow/.style={->,line width=0.9pt},
+  dashflow/.style={->,line width=0.9pt,dashed,red!80!black},
+  % Trapezoid encoder pointing up (wide bottom), as TextOCVP's encoders.
+  encoderup/.style={trapezium,trapezium angle=62,draw,line width=0.9pt,minimum width=#1,inner sep=2pt,
+                    align=center,font=\sffamily\large},
+  encoderup/.default=2.2cm,
+  % Rounded rectangle blocks.
+  blk/.style={draw,line width=0.8pt,rounded corners=3pt,align=center,minimum height=0.62cm,font=\sffamily},
+  group/.style={draw,line width=0.9pt,dashed,rounded corners=4pt,fill=inset,inner sep=2.5pt},
+  bar/.style={draw,line width=0.6pt,rounded corners=1.2pt,minimum width=0.24cm,minimum height=0.78cm,inner sep=0pt},
+  sq/.style={draw,line width=0.5pt,rounded corners=1pt,minimum size=0.34cm,inner sep=0pt},
+  cell/.style={draw,line width=0.5pt,minimum width=1.05cm,minimum height=0.48cm,inner sep=0pt,
+               font=\sffamily\footnotesize},
+  % A sum node: the plus is drawn, so it sits exactly in the center (node text stays empty).
+  plus/.style={circle,draw,line width=0.9pt,fill=white,inner sep=0pt,minimum size=0.5cm,
+               path picture={\draw[line width=1.6pt,line cap=round]
+                 ($(path picture bounding box.center)+(-0.14,0)$) -- ($(path picture bounding box.center)+(0.14,0)$)
+                 ($(path picture bounding box.center)+(0,-0.14)$) -- ($(path picture bounding box.center)+(0,0.14)$);}},
+  note/.style={font=\sffamily\footnotesize,align=left,text=black!75},
+}
+
+% A set of slots: three colored bars and dots in a dashed box. #1: name, #2: position.
+\newcommand{\slotset}[2]{%
+  \begin{scope}[shift={#2}]
+    \node[bar,fill=slotA] (#1a) at (-0.51,0) {};
+    \node[bar,fill=slotB] (#1b) at (-0.17,0) {};
+    \node[font=\bfseries] (#1d) at (0.17,0) {$\cdots$};
+    \node[bar,fill=slotC] (#1c) at (0.51,0) {};
+    \begin{scope}[on background layer]\node[group,fit=(#1a)(#1c),inner sep=3pt] (#1) {};\end{scope}
+  \end{scope}}
