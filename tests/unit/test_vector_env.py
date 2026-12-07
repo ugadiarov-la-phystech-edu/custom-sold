@@ -15,6 +15,7 @@ def test_single_env_is_a_batch_of_one():
     env = fakes.make_fake_env()
     single = SingleEnv(env)
     assert single.num_envs == 1 and single.action_space is env.action_space and single.max_episode_steps == 8
+    assert single.observation_space is env.observation_space  # The frame size SOLDModule checks.
     assert single.reset().shape == (1, 3, 16, 16)
     obs, rewards, dones, infos = single.step(torch.zeros(1, 2))
     assert obs.shape == (1, 3, 16, 16) and isinstance(rewards[0], float) and dones == [False] and "success" in infos[0]
@@ -27,6 +28,7 @@ def test_vector_env_steps_each_environment_in_its_own_process():
     env = VectorEnv(functools.partial(fakes.make_seeded_fake_env, max_episode_steps=4), num_envs=2, seed=3)
     try:
         assert env.num_envs == 2 and env.max_episode_steps == 4 and env.action_space.shape == (2,)
+        assert env.observation_space.shape == (3, 16, 16)  # A single environment's frames.
         assert len({process.pid for process in env.processes}) == 2
         obs = env.reset()
         assert obs.shape == (2, 3, 16, 16) and obs.dtype == torch.uint8
@@ -297,7 +299,8 @@ def test_env_worker_serves_requests(monkeypatch):
     env_worker(child, factory, 7)
     replies = [connection.recv() for _ in range(4)]
     assert seeds == [7] and [status for status, _ in replies] == ["ok"] * 4
-    assert replies[0][1][1] == 8 and replies[2][1][2] is False
+    observation_space, _, max_episode_steps = replies[0][1]  # The worker's first reply: the environment's spaces.
+    assert observation_space.shape == (3, 16, 16) and max_episode_steps == 8 and replies[2][1][2] is False
     obs, instruction_ids = replies[1][1]
     assert obs.shape == (3, 16, 16) and instruction_ids is None  # No instruction without StaticInstruction.
 

@@ -1,10 +1,10 @@
 """Batches of environments: reset and step take and return one entry per environment.
 
 SingleEnv runs one environment in-process as a batch of one; VectorEnv runs each environment in its own process, so that
-their steps run in parallel. Both expose num_envs, the single environment's action_space and max_episode_steps, and
-instruction_ids: each environment's episode instruction (num_envs, max_length) since its last reset, or None for
-environments without one (sold.envs.wrappers.instruction). reset and step take optional indices: only those
-environments are reset or stepped, and the results are theirs, in that order, so that each environment can end and
+their steps run in parallel. Both expose num_envs, the single environment's observation_space, action_space and
+max_episode_steps, and instruction_ids: each environment's episode instruction (num_envs, max_length) since its last
+reset, or None for environments without one (sold.envs.wrappers.instruction). reset and step take optional indices: only
+those environments are reset or stepped, and the results are theirs, in that order, so that each environment can end and
 restart its episodes on its own.
 """
 
@@ -136,7 +136,7 @@ def env_worker(connection: Connection, env_factory: Callable[..., gym.Env], seed
         random.seed(seed)
         np.random.seed(seed)
         env = env_factory(seed=seed)
-        connection.send(("ok", (env.action_space, env.max_episode_steps)))
+        connection.send(("ok", (env.observation_space, env.action_space, env.max_episode_steps)))
         while True:
             command, data = connection.recv()
             if command == "reset":
@@ -182,7 +182,7 @@ class VectorEnv:
             child.close()
             self.connections.append(connection)
             self.processes.append(process)
-        self.action_space, self.max_episode_steps = self._gather()[0]
+        self.observation_space, self.action_space, self.max_episode_steps = self._gather()[0]
         self.action_space.seed(seed)  # The trainer samples random actions from it.
 
     def _send(self, indices: Sequence[int], command: str, actions: np.ndarray | None = None) -> None:

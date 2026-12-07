@@ -159,6 +159,16 @@ class SOLDModule(OnlineModule):
             "slot_dim": autoencoder.slot_dim,
         }
         self.autoencoder = autoencoder
+        # Checked here (when both state a size): otherwise the first encoding fails with a shape error.
+        image_size = getattr(getattr(autoencoder, "decoder", None), "image_size", None)
+        frame_shape = getattr(getattr(env, "observation_space", None), "shape", None)
+        if image_size is not None and frame_shape is not None and len(frame_shape) == 3:
+            if tuple(image_size) != tuple(frame_shape[1:]):
+                raise ValueError(
+                    f"The autoencoder was trained on images of size {tuple(image_size)}, but the environment's frames "
+                    f"are {tuple(frame_shape[1:])}: use the environment config (image_size) it was trained with, e.g. "
+                    "environment@env=... for evaluate_sold.py, or train it on frames of this image_size."
+                )
         if not finetune_autoencoder:  # Its weights are never updated, so they collect no gradients.
             self.autoencoder.requires_grad_(False)
         self.language = language

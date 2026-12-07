@@ -166,6 +166,7 @@ class FakeBatchEnv:
             if episode_lengths is not None:
                 env.unwrapped.episode_length = episode_lengths[index]
         self.num_envs = num_envs
+        self.observation_space = self.envs[0].observation_space
         self.action_space = self.envs[0].action_space
         self.max_episode_steps = self.envs[0].max_episode_steps
         self.instruction_ids = None

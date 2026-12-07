@@ -559,3 +559,36 @@ def test_no_autoencoder_graph_without_finetuning(tmp_path, monkeypatch):
     # never-reset gradients would point to memory that the next update's graphs overwrite).
     assert all(not p.requires_grad and p.grad is None for p in sold.autoencoder.parameters())
     assert any(p.grad is not None for p in sold.dynamics_predictor.parameters())
+
+
+def test_the_autoencoder_must_decode_the_environments_frame_size():
+    from tests.conftest import make_tiny_savi, make_tiny_sold
+
+    env = fakes.make_fake_env(image_size=(16, 16))
+    with pytest.raises(ValueError, match=r"images of size \(8, 8\), but the environment's frames are \(16, 16\)"):
+        make_tiny_sold(env, autoencoder=make_tiny_savi(image_size=(8, 8)))
+    batch = fakes.FakeBatchEnv(2)  # As VectorEnv, a batch exposes a single environment's observation_space.
+    with pytest.raises(ValueError, match="environment's frames are"):
+        make_tiny_sold(batch, autoencoder=make_tiny_savi(image_size=(8, 8)))
+
+
+def test_the_frame_size_is_checked_only_when_the_environment_and_the_autoencoder_state_one(monkeypatch):
+    from tests.conftest import make_tiny_savi, make_tiny_sold
+
+    env = fakes.make_fake_env(image_size=(16, 16))
+    monkeypatch.setattr(env, "observation_space", None)  # gym.Env's default, e.g. a script's stub environment.
+    make_tiny_sold(env, autoencoder=make_tiny_savi(image_size=(8, 8)))
+    autoencoder = make_tiny_savi(image_size=(8, 8))
+    del autoencoder.decoder  # An autoencoder that decodes without a decoder module.
+    make_tiny_sold(fakes.make_fake_env(image_size=(16, 16)), autoencoder=autoencoder)
+
+
+def test_the_scripts_stub_environment_states_its_frame_size(monkeypatch):
+    from tests.conftest import REPO_DIR, make_tiny_savi, make_tiny_sold
+
+    monkeypatch.syspath_prepend(str(REPO_DIR / "scripts"))
+    from benchmark_update import StubEnv  # Also scripts/drift_test.py's.
+
+    make_tiny_sold(StubEnv(2, 8, (16, 16)), autoencoder=make_tiny_savi(image_size=(16, 16)))
+    with pytest.raises(ValueError, match="environment config"):
+        make_tiny_sold(StubEnv(2, 8, (32, 32)), autoencoder=make_tiny_savi(image_size=(16, 16)))

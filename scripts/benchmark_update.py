@@ -24,9 +24,10 @@ REPO_DIR = Path(__file__).resolve().parents[1]
 
 
 class StubEnv(gym.Env):
-    """Only what SOLDModule reads from an environment: the action space and the episode length."""
+    """Only what SOLDModule reads from an environment: the frame size, the action space and the episode length."""
 
-    def __init__(self, action_dim: int, max_episode_steps: int) -> None:
+    def __init__(self, action_dim: int, max_episode_steps: int, image_size: tuple[int, int]) -> None:
+        self.observation_space = gym.spaces.Box(0, 255, (3, *image_size), np.uint8)
         self.action_space = gym.spaces.Box(-1.0, 1.0, (action_dim,), np.float32)
         self.max_episode_steps = max_episode_steps
 
@@ -63,7 +64,8 @@ def main() -> None:
     torch.manual_seed(cfg.seed)
     torch.set_float32_matmul_precision(cfg.float32_matmul_precision)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    sold = hydra.utils.instantiate(cfg.model, env=StubEnv(args.action_dim, env_cfg.max_episode_steps)).to(device)
+    env = StubEnv(args.action_dim, env_cfg.max_episode_steps, image_size)
+    sold = hydra.utils.instantiate(cfg.model, env=env).to(device)
     sold.train()
     sold.fused_optimizers = device.type == "cuda" and not args.no_fused
     sold.optimizers = sold.configure_optimizers()

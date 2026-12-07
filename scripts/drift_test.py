@@ -173,7 +173,7 @@ def run(args, cfg, env_cfg) -> None:
     # G draws eager random numbers inside its CUDA graphs; P uses Inductor's, as in training.
     torch._inductor.config.fallback_random = args.variant == "resync"
     data = dict(np.load(args.data))
-    env = StubEnv(data["action"].shape[-1], env_cfg.max_episode_steps)
+    env = StubEnv(data["action"].shape[-1], env_cfg.max_episode_steps, tuple(env_cfg.image_size))
     models = {name: load_model(cfg, args.checkpoint, env, device) for name in names}
     for name in COMPILED & set(names):
         models[name].compile_stages("reduce-overhead")
