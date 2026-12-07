@@ -283,3 +283,115 @@ def test_dmcontrol_wrappers_forward_specs_and_attributes(dmc):
 def test_make_env_dmcontrol_suite(dmc):
     env = envs.make_env("dmcontrol", "cartpole-swingup", (8, 8), 10, 2, seed=1)
     assert isinstance(env, ToTensor) and env.reset().shape == (3, 8, 8)
+
+
+# ------------------------------------------------------------------------------ Language-Table
+@pytest.fixture
+def table(monkeypatch):
+    return fakes.install_fake_language_table(monkeypatch)
+
+
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("Block4_DenseBlockToBlock_FixedTarget", ("BLOCK_4", "DenseBlockToBlock", True)),
+        ("Block8_BlockToBlock", ("BLOCK_8", "BlockToBlock", False)),
+        ("NChooseK_DenseBlockToBlock", ("N_CHOOSE_K", "DenseBlockToBlock", False)),
+    ],
+)
+def test_language_table_names(name, expected):
+    from sold.envs import from_language_table
+
+    assert from_language_table.parse_name(name) == expected
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["", "Block4", "Block5_BlockToBlock", "Block4_Separate", "Block4_BlockToBlock_Fixed", "Block4_X_FixedTarget"],
+)
+def test_language_table_rejects_unknown_names(name):
+    from sold.envs import from_language_table
+
+    with pytest.raises(ValueError, match="Language-Table environment name"):
+        from_language_table.parse_name(name)
+
+
+def test_language_table_make_env_builds_the_environment_and_wrapper_stack(table):
+    from sold.envs.from_language_table import LanguageTableWrapper, make_env
+
+    env = make_env("Block4_DenseBlockToBlock_FixedTarget", (8, 6), max_episode_steps=5, action_repeat=2, seed=3)
+    assert isinstance(env, Pixels) and isinstance(env.env, TimeLimit) and env.env.max_episode_steps == 5
+    assert isinstance(env.env.env, ActionRepeat) and env.env.env.action_repeat == 2
+    assert isinstance(env.env.env.env, LanguageTableWrapper)
+    assert env.unwrapped.kwargs == dict(
+        block_mode=table.blocks.LanguageTableBlockVariants.BLOCK_4,
+        reward_factory=table.block2block_dense.DenseBlockToBlockReward,
+        control_frequency=10.0,
+        seed=3,
+        render_text_in_image=False,  # The instruction must not be printed into the frames.
+        fixed_target=True,
+    )
+    assert env.action_space == env.unwrapped.action_space
+    obs = env.reset()
+    assert obs.shape == (3, 8, 6) and obs.dtype == np.uint8
+
+
+def test_language_table_episodes_last_max_episode_steps_and_report_success(table):
+    """Success (Language-Table's done, at simulator step 3) does not end the episode; the time limit does, as in
+    multi_object_fetch. ActionRepeat sums the rewards of the steps it repeats."""
+    env = envs.make_env("language_table", "Block4_BlockToBlock", (8, 8), max_episode_steps=5, action_repeat=2)
+    assert isinstance(env, ToTensor)
+    env.reset()
+    rewards, successes, done = [], [], False
+    while not done:
+        obs, reward, done, info = env.step(torch.zeros(2))
+        rewards.append(reward)
+        successes.append(info["success"])
+    assert rewards == [0.5, 2.0, 2.0, 2.0, 2.0] and successes == [False, True, True, True, True]
+    assert info["TimeLimit.truncated"] and len(env.unwrapped.actions) == 10
+    assert isinstance(obs, torch.Tensor) and obs.shape == (3, 8, 8)
+    env.reset()  # A new episode after success starts at step 0 again.
+    assert not env.step(torch.zeros(2))[3]["success"]
+
+
+def test_language_table_wrapper_serves_whole_frames_the_instruction_and_seeds(table):
+    from sold.envs.from_language_table import make_env
+
+    env = make_env("Block4_BlockToBlock", (10, 8), max_episode_steps=5, action_repeat=1)
+    wrapper = env.env.env.env
+    with pytest.raises(RuntimeError, match="after a reset"):
+        _ = wrapper.instruction
+    with pytest.raises(RuntimeError, match="after a reset"):
+        wrapper.render()
+    env.reset()
+    assert wrapper.instruction == fakes.FAKE_TABLE_INSTRUCTIONS[0]
+    frame = wrapper.render(mode="rgb_array")  # The whole frame, not cropped.
+    assert frame.shape == (18, 32, 3) and frame.flags["C_CONTIGUOUS"]
+    assert frame[0, :, 0].tolist() == list(range(32)) and frame[:, 0, 1].tolist() == list(range(18))
+    assert frame[..., 2].max() == 0
+    env.step(np.zeros(2, np.float32))
+    assert wrapper.render()[..., 2].min() == 1  # The step's frame, without rendering again.
+    env.reset()
+    assert wrapper.instruction == fakes.FAKE_TABLE_INSTRUCTIONS[1]
+    assert np.array_equal(wrapper.render(mode="human"), wrapper.render())  # gym's Wrapper.render default mode.
+    assert env.render(size=(20, 16)).shape == (20, 16, 3)  # As evaluate_sold renders videos.
+    with pytest.raises(ValueError, match="rgb_array"):
+        wrapper.render(mode="ansi")
+    env.seed(7)
+    assert env.unwrapped.seeds == [None, 7]
+
+
+def test_language_table_suite_takes_static_instructions(table):
+    token_cache = {"push the red moon to the blue cube": np.array([4, 5, 6]), "slide the star towards the cube": 9}
+    env = envs.make_env(
+        "language_table",
+        "Block4_BlockToBlock",
+        (8, 8),
+        5,
+        2,
+        instruction={"max_length": 4, "token_cache": token_cache},
+    )
+    env.reset()
+    assert env.instruction_ids.tolist() == [4, 5, 6, 0]
+    env.reset()
+    assert env.instruction_ids.tolist() == [9, 0, 0, 0]

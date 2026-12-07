@@ -16,9 +16,10 @@ def make_env(
     seed: int | None = None,
     instruction: Mapping[str, Any] | None = None,
 ) -> gym.Env:
-    """instruction: the StaticInstruction arguments (e.g. {max_length: 8}), for the gym and mof suites."""
-    if instruction and suite not in ("gym", "mof"):
-        raise ValueError(f"Instructions need the gym or mof suite, got {suite!r}.")
+    """instruction: the StaticInstruction arguments (e.g. {max_length: 8}), for the gym, mof and language_table
+    suites."""
+    if instruction and suite not in ("gym", "mof", "language_table"):
+        raise ValueError(f"Instructions need the gym, mof or language_table suite, got {suite!r}.")
     os.environ["MUJOCO_GL"] = "egl"  # MuJoCo rendering backend; set before importing a MuJoCo suite.
     if suite == "gym":
         env = make_gym_env(name, image_size, max_episode_steps, action_repeat, seed)
@@ -26,6 +27,10 @@ def make_env(
         from sold.envs.from_mof import make_env as make_mof_env
 
         env = make_mof_env(name, image_size, max_episode_steps, action_repeat, seed)
+    elif suite == "language_table":
+        from sold.envs.from_language_table import make_env as make_language_table_env
+
+        env = make_language_table_env(name, image_size, max_episode_steps, action_repeat, seed)
     elif suite == "dmcontrol":
         from sold.envs.from_dmcontrol import make_env as make_dmcontrol_env
 

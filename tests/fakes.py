@@ -394,3 +394,84 @@ def install_fake_wandb(monkeypatch):
     wandb.finish = lambda: wandb.calls.append(("finish", {}))
     monkeypatch.setitem(sys.modules, "wandb", wandb)
     return wandb
+
+
+# ------------------------------------------------------------------------ fake language_table
+FAKE_TABLE_INSTRUCTIONS = ["push the red moon to the blue cube", "slide the star towards the cube"]
+
+
+class FakeLanguageTable(gym.Env):
+    """Language-Table's interface (old gym API): an episode ends only on success (done), here from simulator step
+    success_at on. Observations hold an 18x32 frame whose red and green channels are its column and row indices (the
+    blue one the step) and the instruction's UTF-8 bytes padded with 0."""
+
+    image_size = (18, 32)
+    success_at = 3
+
+    def __init__(
+        self,
+        block_mode,
+        reward_factory=None,
+        control_frequency=10.0,
+        seed=None,
+        render_text_in_image=True,
+        fixed_target=False,
+    ) -> None:
+        self.kwargs = dict(
+            block_mode=block_mode,
+            reward_factory=reward_factory,
+            control_frequency=control_frequency,
+            seed=seed,
+            render_text_in_image=render_text_in_image,
+            fixed_target=fixed_target,
+        )
+        self.action_space = gym.spaces.Box(-0.1, 0.1, (2,), np.float32)
+        self.seeds = [seed]
+        self.episode, self.t = -1, 0
+        self.actions = []
+
+    def seed(self, seed=None):
+        self.seeds.append(seed)
+        return [seed]
+
+    def reset(self):
+        self.episode, self.t = self.episode + 1, 0
+        return self._obs()
+
+    def step(self, action):
+        self.actions.append(np.asarray(action))
+        self.t += 1
+        done = self.t >= self.success_at
+        return self._obs(), 1.0 if done else 0.25, done, {"step": self.t}
+
+    def _obs(self):
+        height, width = self.image_size
+        rgb = np.zeros((height, width, 3), np.uint8)
+        rgb[..., 0] = np.arange(width)[None, :]
+        rgb[..., 1] = np.arange(height)[:, None]
+        rgb[..., 2] = self.t
+        text = list(FAKE_TABLE_INSTRUCTIONS[self.episode % len(FAKE_TABLE_INSTRUCTIONS)].encode("utf-8"))
+        return {"rgb": rgb, "instruction": np.array(text + [0] * (512 - len(text)), np.int32)}
+
+    @staticmethod
+    def decode_instruction(bytes_list):
+        return bytes(bytes_list[bytes_list != 0].tolist()).decode("utf-8")
+
+
+def install_fake_language_table(monkeypatch):
+    """language_table's modules that sold.envs.from_language_table uses, with FakeLanguageTable."""
+    names = ["", ".environments", ".environments.blocks", ".environments.language_table"]
+    names += [".environments.rewards", ".environments.rewards.block2block", ".environments.rewards.block2block_dense"]
+    modules = {name: types.ModuleType("language_table" + name) for name in names}
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+        if name:
+            parent, _, child = name.rpartition(".")
+            setattr(modules[parent], child, module)
+    modules[".environments.blocks"].LanguageTableBlockVariants = enum.Enum(
+        "LanguageTableBlockVariants", {mode: mode for mode in ["BLOCK_4", "BLOCK_8", "N_CHOOSE_K"]}
+    )
+    modules[".environments.language_table"].LanguageTable = FakeLanguageTable
+    modules[".environments.rewards.block2block"].BlockToBlockReward = type("BlockToBlockReward", (), {})
+    modules[".environments.rewards.block2block_dense"].DenseBlockToBlockReward = type("DenseBlockToBlockReward", (), {})
+    return types.SimpleNamespace(**{name.rpartition(".")[2] or "root": module for name, module in modules.items()})

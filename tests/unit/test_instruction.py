@@ -91,7 +91,7 @@ def test_make_env_wraps_gym_environments_only_with_an_instruction():
 
 
 def test_make_env_rejects_instructions_for_other_suites():
-    with pytest.raises(ValueError, match="gym or mof suite"):
+    with pytest.raises(ValueError, match="gym, mof or language_table suite"):
         envs.make_env("dmcontrol", "cheetah-run", (16, 16), 8, 1, instruction={"max_length": 4})
 
 
