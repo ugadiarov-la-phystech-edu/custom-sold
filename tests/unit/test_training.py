@@ -11,7 +11,7 @@ import random
 from sold.data.ring_buffer import RingBufferDataset
 from sold.envs.vector import SingleEnv
 from sold.utils import training
-from sold.utils.episode_runner import EpisodeRunner
+from sold.utils.episode_runner import EpisodeRunner, success_fraction
 from sold.utils.profiling import Timings
 from sold.utils.training import ProgressBar, print_summary, resolve_device, set_seed
 from tests import fakes
@@ -181,7 +181,65 @@ def test_episode_runner_without_success_info(monkeypatch):
     runner, _ = _runner()
     original_step = runner.env.unwrapped.step
     monkeypatch.setattr(runner.env.unwrapped, "step", lambda action: original_step(action)[:3] + ({},))
-    assert "success" not in runner.play_episode(mode="train")
+    episode = runner.play_episode(mode="train")
+    assert "success" not in episode and "success_sum" not in episode
+
+
+# ------------------------------------------------------------------------- success statistics
+def _success_runner(actions, num_envs=1, **env_kwargs):
+    """A runner of fake environments (successful while their x position is above 0.05) whose policy plays x actions
+    from actions, in order, for every environment."""
+    steps = iter(actions)
+
+    def policy(obs, is_first, mode):
+        return torch.tensor([[next(steps), 0.0]] * obs.shape[0], dtype=torch.float32)
+
+    if num_envs == 1:
+        return EpisodeRunner(SingleEnv(fakes.make_fake_env(**env_kwargs)), policy)
+    return EpisodeRunner(fakes.FakeBatchEnv(num_envs, **env_kwargs), policy)
+
+
+def test_played_episodes_sum_the_success_of_every_step():
+    runner = _success_runner([1, 1, -1, -1, -1, 1], max_episode_steps=6)
+    episode = runner.play_episode("eval")
+    # x: 0.1, 0.2, 0.1, 0.0, -0.1, 0.0: successful at the first three of the 6 steps, not at the last.
+    assert episode["success_sum"] == 3 and episode["success"] is False and len(episode["reward"]) == 6
+    assert success_fraction(episode) == 0.5
+
+
+def test_played_episodes_of_unequal_lengths_sum_their_own_steps():
+    runner = _success_runner([1] * 20, num_envs=2, episode_lengths=[2, 5])
+    episodes = runner.play_episodes("eval", 3)  # Environment 0 plays episodes 0 and 2, environment 1 episode 1.
+    assert [len(episode["reward"]) for episode in episodes] == [2, 5, 2]
+    assert [episode["success_sum"] for episode in episodes] == [2, 5, 2]  # x > 0.05 from the first step on.
+    assert [success_fraction(episode) for episode in episodes] == [1.0, 1.0, 1.0]
+    assert all(episode["success"] is True for episode in episodes)
+
+
+def test_played_episodes_count_the_steps_that_report_success(monkeypatch):
+    runner = _success_runner([1] * 6, max_episode_steps=6)
+    unwrapped = runner.env.unwrapped
+    original_step = unwrapped.step
+
+    def step(action):  # Success reported at odd steps and at the last one.
+        obs, reward, done, info = original_step(action)
+        return obs, reward, done, info if unwrapped.t % 2 or unwrapped.t == 6 else {}
+
+    monkeypatch.setattr(unwrapped, "step", step)
+    episode = runner.play_episode("eval")
+    assert episode["success_sum"] == 4 and episode["success"] is True  # Steps 1, 3, 5 and 6.
+    assert success_fraction(episode) == 4 / 6  # Per step of the episode: unreported steps count as unsuccessful.
+
+
+def test_an_episode_whose_last_step_reports_no_success_has_only_its_success_sum(monkeypatch):
+    runner = _success_runner([1] * 6, max_episode_steps=6)
+    unwrapped = runner.env.unwrapped
+    original_step = unwrapped.step
+    monkeypatch.setattr(
+        unwrapped, "step", lambda action: (*original_step(action)[:3], {} if unwrapped.t == 6 else {"success": 1.0})
+    )
+    episode = runner.play_episode("eval")
+    assert "success" not in episode and episode["success_sum"] == 5 and success_fraction(episode) == 5 / 6
 
 
 # ----------------------------------------------------------------------------- round logging
@@ -353,7 +411,8 @@ def test_fit_logs_metrics(fitted):
     keys = set().union(*records)
     assert {
         "eval/episode_return",
-        "eval/success_rate",
+        "eval/last_step_success",
+        "eval/mean_success",
         "train/episode_return",
         "train/buffer_size",
         "train/dynamics_loss",
@@ -362,6 +421,7 @@ def test_fit_logs_metrics(fitted):
         "train/critic_loss",
         "gradients/actor",
     } <= keys
+    assert "eval/success_rate" not in keys  # Renamed eval/last_step_success.
     timed = {
         *(f"collect/{name}" for name in ["action_selection", "env_step", "env_reset"]),
         *(f"replay_buffer/{name}" for name in ["add_step", "sample"]),
@@ -1034,3 +1094,23 @@ def test_latest_checkpoint_loads_without_training_state(fitted):
     loaded = SOLDModule.load(latest, env=fakes.make_fake_env(), max_steps=99)  # As evaluate_sold.py does.
     assert loaded.num_steps == torch.load(latest, weights_only=False)["num_steps"]
     assert loaded.max_steps == 99 and loaded.replay_buffer is None and loaded.optimizers == []
+
+
+def test_evaluation_logs_the_last_step_and_mean_success_of_its_episodes(monkeypatch, tmp_path):
+    """Evaluation episodes (made up here: 2 of them, of 8 steps) give eval/last_step_success, the mean of their last
+    steps' success, and eval/mean_success, the mean of their success sums over their lengths."""
+    play_episodes = EpisodeRunner.play_episodes
+
+    def made_up(self, mode, num_episodes, render=None):
+        episodes = play_episodes(self, mode, num_episodes, render)
+        if mode == "eval":
+            for index, episode in enumerate(episodes):
+                episode["success"], episode["success_sum"] = index == 0, 2 + 4 * index
+        return episodes
+
+    monkeypatch.setattr(EpisodeRunner, "play_episodes", made_up)
+    sold = make_tiny_sold(max_steps=20)
+    logger = fit_sold(sold, tmp_path)
+    records = [record for record in read_metrics(logger.log_dir) if "eval/mean_success" in record]
+    assert records and all(record["eval/last_step_success"] == 0.5 for record in records)
+    assert all(record["eval/mean_success"] == pytest.approx((2 / 8 + 6 / 8) / 2) for record in records)

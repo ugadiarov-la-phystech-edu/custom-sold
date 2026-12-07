@@ -13,7 +13,7 @@ from sold.data.info import Fields
 from sold.data.ring_buffer import BOOKKEEPING_FILE, RingBufferDataset
 from sold.data.utils import sample_batches
 from sold.envs.vector import SingleEnv
-from sold.utils.episode_runner import EpisodeRunner
+from sold.utils.episode_runner import EpisodeRunner, success_fraction
 from sold.utils.logging import MetricsWriter
 from sold.utils.profiling import Timings
 import sys
@@ -405,17 +405,21 @@ class OnlineModule(nn.Module, ABC):
 
     @torch.no_grad()
     def eval_loop(self) -> None:
-        episode_returns, successes = [], []
+        episode_returns, last_step_successes, mean_successes = [], [], []
         for episode_index, episode in enumerate(self.runner.play_episodes("eval", self.num_eval_episodes)):
             with self.timings.measure("eval/video_logging"):
                 self.log_video(f"eval/episode_{episode_index}", torch.stack(episode["obs"]))
             episode_returns.append(sum(episode["reward"]))
-            if "success" in episode:
-                successes.append(episode["success"])
+            if "success" in episode:  # Success at the episode's last step.
+                last_step_successes.append(episode["success"])
+            if "success_sum" in episode:  # Success over all its steps.
+                mean_successes.append(success_fraction(episode))
         self.log("eval/episode_return", np.mean(episode_returns))
         self.progress.eval_return = float(np.mean(episode_returns))
-        if successes:
-            self.log("eval/success_rate", np.mean(successes))
+        if last_step_successes:
+            self.log("eval/last_step_success", np.mean(last_step_successes))
+        if mean_successes:
+            self.log("eval/mean_success", np.mean(mean_successes))
 
         for episode_index, episode in enumerate(self.runner.play_episodes("train", 3)):
             with self.timings.measure("eval/video_logging"):

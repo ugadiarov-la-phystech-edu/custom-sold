@@ -4,6 +4,7 @@ import json
 from omegaconf import DictConfig
 import os
 from sold.train_sold import SOLDModule
+from sold.utils.episode_runner import success_fraction
 from sold.utils.training import resolve_device, set_seed
 import torch
 from torchvision import transforms
@@ -43,7 +44,7 @@ def evaluate(cfg: DictConfig):
         videos_dir = os.path.join(output_dir, "videos")
         os.makedirs(videos_dir, exist_ok=True)
         metrics_filename = os.path.join(output_dir, "metrics.jsonl")
-        episode_returns, successes = [], []
+        episode_returns, last_step_successes, mean_successes = [], [], []
         for episode_index in range(cfg.eval_episodes):
             checkpoint_filename = os.path.splitext(os.path.basename(checkpoint))[0]
             checkpoint_videos_dir = os.path.join(videos_dir, checkpoint_filename)
@@ -60,18 +61,23 @@ def evaluate(cfg: DictConfig):
                 fps=10,
             )
             episode_returns.append(sum(episode["reward"]))
-            if "success" in episode:
-                successes.append(episode["success"])
+            if "success" in episode:  # Success at the episode's last step.
+                last_step_successes.append(episode["success"])
+            if "success_sum" in episode:  # Success over all its steps.
+                mean_successes.append(success_fraction(episode))
 
-        # Log return and success rate metrics.
+        # Log return and success metrics.
         with open(metrics_filename, mode="a") as file:
             record = {
                 "step": sold.num_steps,
                 "checkpoint": checkpoint,
                 "episode_returns": episode_returns,
             }
-            if len(successes) > 0:
-                record["success_rate"] = sum(successes) / len(successes)
+            if last_step_successes:
+                record["last_step_success"] = sum(last_step_successes) / len(last_step_successes)
+            if mean_successes:
+                record["mean_success"] = sum(mean_successes) / len(mean_successes)
+                record["episode_mean_successes"] = mean_successes
             record |= {f"timing/{name}_ms": milliseconds for name, milliseconds in sold.timings.summary().items()}
             file.write(json.dumps(record) + "\n")
         env.close()  # Each checkpoint has its own environment.

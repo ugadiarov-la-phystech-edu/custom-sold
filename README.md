@@ -175,10 +175,11 @@ pip install --no-deps -e PATH_TO/language-table  # Its other requirements are fo
 (its environment's other imports, absl-py, opencv-python, scipy and six, are already in the environment).
 The environment suite `language_table` (`sold/envs/from_language_table.py`) names tasks
 `{Block4|Block8|NChooseK}_{BlockToBlock|DenseBlockToBlock}[_FixedTarget]`. As in multi_object_fetch, episodes have a
-fixed length: success, which ends Language-Table's episodes, is only reported (`info["success"]`, of the last step for
-`eval/success_rate`), and the time limit ends them. Frames are the camera's whole 180x320 images resized to
-`image_size`, which squashes them about 1.8:1 horizontally for square sizes. Actions are in [-1, 1], as
-multi_object_fetch's, scaled to Language-Table's +-0.1 m moves of the arm.
+fixed length: success, which ends Language-Table's episodes, is only reported (`info["success"]`:
+`eval/last_step_success` is the last step's, `eval/mean_success` the mean over episodes of each one's fraction of
+successful steps), and the time limit ends them. Frames are the camera's whole 180x320 images resized to `image_size`,
+which squashes them about 1.8:1 horizontally for square sizes. Actions are in [-1, 1], as multi_object_fetch's, scaled
+to Language-Table's +-0.1 m moves of the arm.
 [`language_table_block4.yaml`](./configs/environment/language_table_block4.yaml) is BLOCK_4 with a fixed target and the
 dense reward, in episodes of 100 simulator steps (50 agent steps of action repeat 2), with 128x128 frames (a replay
 buffer of the default 1.25M frames takes about 61 GB) and the whole instruction from the first step: `cache_path:

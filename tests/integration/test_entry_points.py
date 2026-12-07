@@ -289,7 +289,12 @@ def test_evaluate_sold(monkeypatch, tmp_path, sold_run):
     )
     record = json.loads(open(out / "metrics.jsonl").read())
     assert record["step"] == 24 and record["checkpoint"] == str(checkpoint)
-    assert len(record["episode_returns"]) == 2 and 0.0 <= record["success_rate"] <= 1.0
+    assert len(record["episode_returns"]) == 2 and 0.0 <= record["last_step_success"] <= 1.0
+    assert len(record["episode_mean_successes"]) == 2 and all(
+        0.0 <= value <= 1.0 for value in record["episode_mean_successes"]
+    )
+    assert record["mean_success"] == pytest.approx(sum(record["episode_mean_successes"]) / 2)
+    assert "success_rate" not in record  # Renamed last_step_success.
     assert {"timing/eval/action_selection_ms", "timing/eval/env_step_ms"} <= record.keys()
     videos = sorted(os.listdir(out / "videos" / checkpoint.stem))
     assert videos == ["episode_high_res_0.mp4", "episode_high_res_1.mp4", "episode_obs_0.mp4", "episode_obs_1.mp4"]
@@ -320,5 +325,7 @@ def test_evaluate_sold_directory_without_success_info(monkeypatch, tmp_path, sol
     )
     records = [json.loads(line) for line in open(out / "metrics.jsonl")]
     assert sorted(r["step"] for r in records) == [0, 24]
-    assert all("success_rate" not in r for r in records)
+    assert all(
+        not {"last_step_success", "mean_success", "episode_mean_successes", "success_rate"} & r.keys() for r in records
+    )
     assert len(closed) == 2  # Each checkpoint's environment, after its episodes.

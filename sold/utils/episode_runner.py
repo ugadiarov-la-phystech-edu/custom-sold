@@ -85,8 +85,10 @@ class EpisodeRunner:
         as episode i + k * num_envs if that is below num_episodes (the others are dropped). With episodes of equal
         length, the environments play in lockstep, as rounds of num_envs episodes.
 
-        Each episode has the observations, rewards, final "success" (if reported) and, with render (one environment
-        only), a frame after every reset and step under "rendered".
+        Each episode has the observations, rewards and, with render (one environment only), a frame after every reset
+        and step under "rendered". Where its environment reports "success" in its infos, the episode also has the last
+        step's "success" (if that step reports one) and "success_sum", the number of its steps whose info reports
+        success (see success_fraction).
         """
         if not self.all_done:
             raise RuntimeError("Current training episode must have terminated before playing an episode.")
@@ -98,7 +100,7 @@ class EpisodeRunner:
             return []
         rounds = -(-num_episodes // num_envs)  # Every environment plays as many, so that equal lengths stay in step.
         played = [0] * num_envs
-        current: dict[int, defaultdict[str, list[Any]]] = {}
+        current: dict[int, defaultdict[str, Any]] = {}
         episodes: dict[int, dict[str, Any]] = {}
 
         def start(indices: list[int]) -> None:
@@ -114,9 +116,11 @@ class EpisodeRunner:
                 episode = current[index]
                 episode["reward"].append(reward)
                 self._record(episode, env_obs, render)
+                if "success" in info:
+                    episode["success_sum"] = episode.get("success_sum", 0) + int(bool(info["success"]))
                 if done:
                     if "success" in info:
-                        episode["success"] = info["success"]
+                        episode["success"] = bool(info["success"])
                     episodes[index + num_envs * played[index]] = episode
                     played[index] += 1
                     if played[index] < rounds:
@@ -126,7 +130,7 @@ class EpisodeRunner:
         return [episodes[index] for index in range(num_episodes)]
 
     def _record(
-        self, episode: defaultdict[str, list[Any]], obs: torch.Tensor, render: Callable[[Any], torch.Tensor] | None
+        self, episode: defaultdict[str, Any], obs: torch.Tensor, render: Callable[[Any], torch.Tensor] | None
     ) -> None:
         episode["obs"].append(obs.cpu())
         if render is not None:
@@ -135,3 +139,9 @@ class EpisodeRunner:
     def play_episode(self, mode: str = "eval", render: Callable[[Any], torch.Tensor] | None = None) -> dict[str, Any]:
         """One whole episode (of the first environment), as play_episodes."""
         return self.play_episodes(mode, 1, render)[0]
+
+
+def success_fraction(episode: dict[str, Any]) -> float:
+    """The fraction of a played episode's steps (play_episodes) whose info reports success: its success_sum over its
+    length, where steps that report none count as unsuccessful."""
+    return episode.get("success_sum", 0) / len(episode["reward"])
