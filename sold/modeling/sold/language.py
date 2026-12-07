@@ -40,7 +40,8 @@ class InstructionEncoder(nn.Module):
     the padding mask (True at padding).
 
     embeddings: "learned", an embedding of embed_dim per T5 id, or "t5", the frozen T5-small encoder outputs of the
-    whole sentence cached by multi_object_fetch (cache_path, its language/embeds.pkl by default), contextual: the same
+    whole sentence cached at cache_path (multi_object_fetch's language/embeds.pkl by default, or e.g. a package's file
+    pkg://language_table/language/block4_block2block_t5.pkl), contextual: the same
     word differs between sentences. With "t5", only the cached instructions of at most max_length ids can be encoded.
     """
 

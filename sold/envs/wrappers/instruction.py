@@ -7,7 +7,8 @@ from typing import Any
 
 
 def load_token_cache(path: str | os.PathLike | None = None) -> dict[str, Any]:
-    """The {sentence: T5 token ids} cache of multi_object_fetch's instructions (its language/embeds.pkl by default)."""
+    """The {sentence: T5 token ids} cache at path (multi_object_fetch's language/embeds.pkl by default; see
+    sold.utils.t5_cache.load_t5_cache)."""
     return load_t5_cache(path)[0]
 
 
@@ -16,7 +17,8 @@ class StaticInstruction(gym.Wrapper):
 
     instruction_ids: int64 (max_length,), padded with 0 (T5's pad id); the same from a reset to the next one. The ids
     come from token_cache or, by default, from the cache at cache_path (multi_object_fetch's language/embeds.pkl by
-    default), which must be the one the model's T5 embeddings read (model.language.cache_path).
+    default, or e.g. pkg://language_table/language/block4_block2block_t5.pkl), which must be the one the model's T5
+    embeddings read (model.language.cache_path).
     """
 
     def __init__(

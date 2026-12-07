@@ -1,4 +1,5 @@
-"""multi_object_fetch's cache of its instructions' T5 token ids and T5-small encoder outputs (language/embeds.pkl)."""
+"""Caches of instructions' T5 token ids and T5-small encoder outputs: multi_object_fetch's language/embeds.pkl by
+default, or another file in its format, e.g. pkg://language_table/language/block4_block2block_t5.pkl."""
 
 import importlib.util
 import numpy as np
@@ -20,9 +21,32 @@ class _NumpyCompatibleUnpickler(pickle.Unpickler):
             return super().find_class("numpy.core" + module[len("numpy._core") :], name)
 
 
+PACKAGE_SCHEME = "pkg://"
+
+
+def resolve_cache_path(path: str | os.PathLike) -> str:
+    """path, or for pkg://<package>/<file> (e.g. pkg://language_table/language/block4_block2block_t5.pkl) the file in
+    the installed package's directory, so that configurations name caches that come with a package portably."""
+    path = os.fspath(path)
+    if not path.startswith("pkg:/"):
+        return path
+    package, _, file = path[len("pkg:/") :].lstrip("/").partition("/")  # pathlib makes pkg:// pkg:/.
+    if not package or not file or os.path.isabs(file) or ".." in file.split("/"):
+        raise ValueError(f"Expected a cache path {PACKAGE_SCHEME}<package>/<file inside it>, got {path!r}.")
+    try:
+        spec = importlib.util.find_spec(package)
+    except (ImportError, ValueError):  # A dotted name whose parent is missing, or a relative one.
+        spec = None
+    if spec is None or not spec.submodule_search_locations:
+        raise ModuleNotFoundError(f"The cache {path} needs the package {package!r}.")
+    locations = [os.path.join(location, file) for location in spec.submodule_search_locations]
+    return next((location for location in locations if os.path.exists(location)), locations[0])
+
+
 def load_t5_cache(path: str | os.PathLike | None = None) -> tuple[Any, ...]:
-    """The caches of multi_object_fetch's instructions, from path (its language/embeds.pkl by default): {sentence: T5
-    token ids}, then (if present) {sentence: T5 encoder outputs (num_ids, dim)}, then the token strings."""
+    """The caches of instructions, from path (multi_object_fetch's language/embeds.pkl by default; pkg://<package>/<file>
+    names a package's file, see resolve_cache_path): {sentence: T5 token ids}, then (if present) {sentence: T5 encoder
+    outputs (num_ids, dim)}, then the token strings."""
     if path is None:
         message = "Static instructions need multi_object_fetch with its language package."
         try:
@@ -32,7 +56,7 @@ def load_t5_cache(path: str | os.PathLike | None = None) -> tuple[Any, ...]:
         if spec is None or spec.origin is None:
             raise ModuleNotFoundError(message)
         path = Path(spec.origin).parent / "embeds.pkl"
-    with open(path, "rb") as file:
+    with open(resolve_cache_path(path), "rb") as file:
         return tuple(_NumpyCompatibleUnpickler(file).load())
 
 

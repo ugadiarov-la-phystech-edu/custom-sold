@@ -88,3 +88,46 @@ def test_vector_env_of_real_environments():
         assert obs.shape == (2, 3, 32, 32) and dones == [False, False] and all("success" in i for i in infos)
     finally:
         env.close()
+
+
+CACHE = "pkg://language_table/language/block4_block2block_t5.pkl"  # The fork's cache of every BLOCK_4 instruction.
+MAX_LENGTH = 12  # T5 ids of its longest instruction.
+
+
+def test_the_forks_t5_cache_holds_every_block4_instruction():
+    pytest.importorskip("language_table.language")
+    from sold.utils.t5_cache import load_t5_cache, t5_sentence_table
+
+    ids, vectors = t5_sentence_table(MAX_LENGTH, CACHE)
+    assert ids.shape == (1728, MAX_LENGTH) and vectors.shape == (1728, MAX_LENGTH, 512)
+    assert (ids[:, -1] != 0).any()  # max_length is the longest instruction's: no shorter one would hold them all.
+    token_cache = load_t5_cache(CACHE)[0]
+    env = envs.make_env(
+        "language_table", NAME, (16, 16), 50, 2, seed=6, instruction={"max_length": MAX_LENGTH, "cache_path": CACHE}
+    )
+    rows = {tuple(row) for row in ids.tolist()}
+    try:
+        for _ in range(50):
+            env.reset()
+            expected = np.atleast_1d(token_cache[env.instruction]).tolist()
+            assert env.instruction_ids[: len(expected)].tolist() == expected
+            assert tuple(env.instruction_ids.tolist()) in rows
+    finally:
+        env.close()
+
+
+def test_t5_instruction_encoder_reads_the_forks_cache():
+    pytest.importorskip("language_table.language")
+    from sold.modeling.sold.language import InstructionEncoder
+
+    env = envs.make_env(
+        "language_table", NAME, (16, 16), 50, 2, seed=7, instruction={"max_length": MAX_LENGTH, "cache_path": CACHE}
+    )
+    try:
+        env.reset()
+    finally:
+        env.close()
+    encoder = InstructionEncoder(16, MAX_LENGTH, num_heads=2, hidden_dim=32, embeddings="t5", cache_path=CACHE)
+    words, padding = encoder(torch.from_numpy(env.instruction_ids)[None])
+    assert words.shape == (1, MAX_LENGTH, 16) and torch.isfinite(words).all()
+    assert padding[0].tolist() == (env.instruction_ids == 0).tolist()
