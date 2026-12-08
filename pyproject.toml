@@ -57,6 +57,7 @@ exclude_also = ['if __name__ == "__main__":']
 [tool.ruff]
 line-length = 120
 target-version = "py311"
+extend-exclude = ["assets"]  # Figure generators (assets/schemas/gen_fig*.py) that print TikZ, not package code.
 
 [tool.ruff.lint]
 # Defaults (pyflakes, pycodestyle errors), line length, warnings, isort, bugbear, pyupgrade.
