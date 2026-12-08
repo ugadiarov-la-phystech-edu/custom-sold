@@ -198,6 +198,16 @@ python train_autoencoder.py experiment=savi_language_table_block4 dataset.batch_
 # Copy its last checkpoint to checkpoints/autoencoder/savi/language_table_block4/latest.ckpt, then:
 python train_sold.py preset=language_table_block4_s5a
 ```
+A SAVi trained by SlotFormer's `SOLD_SAVi` wrapper (SOLD's SAVi modules; a `model_N.pth` and its `params.json`) becomes
+such a checkpoint with [`scripts/convert_slotformer_savi.py`](./scripts/convert_slotformer_savi.py), which rebuilds the
+SAVi from `params.json`, loads the weights strictly and checks that the checkpoint loads back to it (run from the
+repository root):
+```bash
+python -m scripts.convert_slotformer_savi PATH/model_180.pth \
+    checkpoints/autoencoder/savi/language_table_block4/latest.ckpt  # params.json next to the model; --action-dim 2.
+```
+The corrector then runs `params.json`'s iterations on every frame (2 for the Language-Table SAVi, which reconstructs
+frames much worse with SOLD's default 3 on the first frame and 1 after).
 
 ## Checkpoints
 Pre-trained SAVi and SOLD models are available in the [`checkpoints`](./checkpoints) directory.
