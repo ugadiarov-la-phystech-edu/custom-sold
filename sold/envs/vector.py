@@ -6,6 +6,10 @@ max_episode_steps, and instruction_ids: each environment's episode instruction (
 reset, or None for environments without one (sold.envs.wrappers.instruction). reset and step take optional indices: only
 those environments are reset or stepped, and the results are theirs, in that order, so that each environment can end and
 restart its episodes on its own.
+
+step is step_async, which sends the actions, followed by step_wait, which gathers the results: between the two the
+caller can do other work (train) while VectorEnv's workers step. One step can be in flight at a time; until it is
+gathered, step_async, step and reset raise. SingleEnv steps in step_wait (in one process there is nothing to overlap).
 """
 
 from collections.abc import Callable, Sequence
@@ -16,9 +20,13 @@ import numpy as np
 import operator
 import random
 import signal
+import time
 import torch
 import traceback
 from typing import Any
+
+IN_FLIGHT = "A step is in flight: gather it with step_wait first."
+NOTHING_IN_FLIGHT = "No step in flight: send one with step_async first."
 
 
 class SingleEnv:
@@ -29,12 +37,20 @@ class SingleEnv:
     def __init__(self, env: gym.Env) -> None:
         self.env = env
         self.instruction_ids: torch.Tensor | None = None
+        self._pending_action: torch.Tensor | None = None  # The action of the step in flight.
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.env, name)
 
+    @property
+    def in_flight(self) -> bool:
+        """Whether a step was sent with step_async and not yet gathered with step_wait."""
+        return self._pending_action is not None
+
     def reset(self, indices: Sequence[int] | None = None) -> torch.Tensor:
         """The first observations, shape (1, ...); indices: None or [0]."""
+        if self.in_flight:
+            raise RuntimeError(IN_FLIGHT)
         check_indices(indices, self.num_envs)
         obs = self.env.reset().unsqueeze(0)
         self.instruction_ids = _batch_instruction_ids([_instruction_ids(self.env)])
@@ -45,9 +61,23 @@ class SingleEnv:
     ) -> tuple[torch.Tensor, list[float], list[bool], list[dict[str, Any]]]:
         """actions: (1, action_dim); indices: None or [0]. Returns the observations (1, ...) and lists of the rewards,
         dones and infos."""
+        self.step_async(actions, indices)
+        return self.step_wait()
+
+    def step_async(self, actions: torch.Tensor, indices: Sequence[int] | None = None) -> None:
+        """Keep the action (a copy) for step_wait, which steps the environment."""
+        if self.in_flight:
+            raise RuntimeError(IN_FLIGHT)
         check_indices(indices, self.num_envs)
         check_actions(actions, self.num_envs)
-        obs, reward, done, info = self.env.step(actions[0])
+        self._pending_action = actions[0].detach().clone()
+
+    def step_wait(self) -> tuple[torch.Tensor, list[float], list[bool], list[dict[str, Any]]]:
+        """Step the environment with the action sent by step_async; the results as step's."""
+        if self._pending_action is None:
+            raise RuntimeError(NOTHING_IN_FLIGHT)
+        action, self._pending_action = self._pending_action, None
+        obs, reward, done, info = self.env.step(action)
         return obs.unsqueeze(0), [reward], [done], [info]
 
 
@@ -162,7 +192,7 @@ class VectorEnv:
 
     The processes are started with "spawn": fresh interpreters, each with its own rendering context and without the
     trainer's CUDA state. Steps are sent to the stepped environments (all by default) before their results are gathered,
-    so they run in parallel.
+    so they run in parallel, and while the trainer works between step_async and step_wait.
     A worker's error is raised in the trainer with the worker's traceback.
     """
 
@@ -173,6 +203,8 @@ class VectorEnv:
         self.processes: list[Any] = []
         self.closed = False
         self.instruction_ids: torch.Tensor | None = None
+        self._in_flight: list[int] | None = None  # The environments of the step in flight.
+        self._unread: list[int] = []  # Workers whose reply to a request has not been read yet (close reads it).
         for index in range(num_envs):
             connection, child = context.Pipe()
             process = context.Process(
@@ -182,6 +214,7 @@ class VectorEnv:
             child.close()
             self.connections.append(connection)
             self.processes.append(process)
+            self._unread.append(index)  # Each worker first replies with its environment's spaces.
         self.observation_space, self.action_space, self.max_episode_steps = self._gather()[0]
         self.action_space.seed(seed)  # The trainer samples random actions from it.
 
@@ -190,23 +223,32 @@ class VectorEnv:
         for index in indices:
             try:
                 self.connections[index].send((command, None if actions is None else actions[index]))
-            except (BrokenPipeError, OSError) as error:  # The worker has ended; earlier requests go unanswered.
+            except (BrokenPipeError, OSError) as error:  # The worker has ended; close reads the others' replies.
                 self.close()
                 raise RuntimeError(f"Environment worker {index} is gone.") from error
+            self._unread.append(index)
 
     def _gather(self, indices: Sequence[int] | None = None) -> list[Any]:
         """The replies of the workers indices (all if None), in that order."""
         results = []
         for index in range(self.num_envs) if indices is None else indices:
             status, result = self.connections[index].recv()
+            self._unread.remove(index)  # Not before: an interrupted recv leaves the reply to close.
             if status == "error":
                 self.close()
                 raise RuntimeError(f"Environment worker {index} failed:\n{result}")
             results.append(result)
         return results
 
+    @property
+    def in_flight(self) -> bool:
+        """Whether a step was sent with step_async and not yet gathered with step_wait."""
+        return self._in_flight is not None
+
     def reset(self, indices: Sequence[int] | None = None) -> torch.Tensor:
         """The first observations of the environments indices (all if None), (len(indices), ...)."""
+        if self.in_flight:
+            raise RuntimeError(IN_FLIGHT)
         indices = check_indices(indices, self.num_envs)
         self._send(indices, "reset")
         obs, ids = zip(*self._gather(indices))
@@ -218,18 +260,46 @@ class VectorEnv:
     ) -> tuple[torch.Tensor, list[float], list[bool], list[dict[str, Any]]]:
         """actions: (num_envs, action_dim), of which only the rows of indices (all environments if None) are taken.
         Returns their observations (len(indices), ...) and lists of their rewards, dones and infos."""
+        self.step_async(actions, indices)
+        return self.step_wait()
+
+    def step_async(self, actions: torch.Tensor, indices: Sequence[int] | None = None) -> None:
+        """Send the environments indices (all if None) their rows of actions (num_envs, action_dim) and return at
+        once: the workers step while the caller goes on, until step_wait gathers the results."""
+        if self.in_flight:
+            raise RuntimeError(IN_FLIGHT)
         indices = check_indices(indices, self.num_envs)
         check_actions(actions, self.num_envs)  # Before sending: a request without its reply read desyncs the pipes.
-        actions = actions.detach().cpu().numpy()
-        self._send(indices, "step", actions)
+        self._send(indices, "step", actions.detach().cpu().numpy())  # Pickled now: later changes to actions are not.
+        self._in_flight = indices
+
+    def step_wait(self) -> tuple[torch.Tensor, list[float], list[bool], list[dict[str, Any]]]:
+        """Wait for the step sent by step_async; return the stepped environments' observations (len(indices), ...)
+        and lists of their rewards, dones and infos, in the order of its indices."""
+        if self._in_flight is None:
+            raise RuntimeError(NOTHING_IN_FLIGHT)
+        indices, self._in_flight = self._in_flight, None
         obs, rewards, dones, infos = zip(*self._gather(indices))
         return torch.from_numpy(np.stack(obs)), list(rewards), list(dones), list(infos)
 
     def close(self) -> None:
-        """Close the environments and end the processes (terminating those that do not end within 10 s)."""
+        """Close the environments and end the processes (terminating those that do not end within 10 s).
+
+        Replies not read yet (of a step in flight, or left by an error or interruption while gathering) are read and
+        dropped first, within 10 s in all: a worker blocked sending one (frames beyond the pipe's buffer) would never
+        read the close."""
         if self.closed:
             return
         self.closed = True
+        self._in_flight = None
+        deadline = time.monotonic() + 10
+        for index in self._unread:
+            try:
+                if self.connections[index].poll(max(0.0, deadline - time.monotonic())):
+                    self.connections[index].recv()
+            except (EOFError, OSError):  # The worker has already ended.
+                pass
+        self._unread = []
         for connection in self.connections:
             try:
                 connection.send(("close", None))

@@ -137,13 +137,27 @@ def make_seeded_fake_env(seed=None, **env_kwargs):
     return env
 
 
+def make_gated_fake_env(seed=None, gate=None, **env_kwargs):
+    """A seeded fake environment whose steps wait for the multiprocessing Event gate to be set (at most 60 s): shows,
+    without timing, that a VectorEnv's step_async returns before its workers have stepped."""
+    env = make_seeded_fake_env(seed=seed, **env_kwargs)
+    step = env.step
+
+    def gated_step(action):
+        gate.wait(timeout=60)
+        return step(action)
+
+    env.step = gated_step
+    return env
+
+
 def make_broken_env(seed=None):
     raise ValueError("broken environment")
 
 
-def make_env_failing_from_seed_1000(seed=None):
+def make_env_failing_from_seed_1000(seed=None, **env_kwargs):
     """A fake environment whose steps raise for seeds from 1000 on (VectorEnv's workers but the first)."""
-    env = make_fake_env(seed=seed)
+    env = make_fake_env(seed=seed, **env_kwargs)
     if seed is not None and seed >= 1000:
 
         def failing_step(action):
@@ -171,10 +185,17 @@ class FakeBatchEnv:
         self.max_episode_steps = self.envs[0].max_episode_steps
         self.instruction_ids = None
         self.closed = False
+        self.pending = None  # The actions and indices of the step in flight (stepped in step_wait).
+
+    @property
+    def in_flight(self):
+        return self.pending is not None
 
     def reset(self, indices=None):
-        from sold.envs.vector import check_indices, replace_instruction_ids
+        from sold.envs.vector import IN_FLIGHT, check_indices, replace_instruction_ids
 
+        if self.in_flight:
+            raise RuntimeError(IN_FLIGHT)
         indices = check_indices(indices, self.num_envs)
         obs = torch.stack([self.envs[index].reset() for index in indices])
         ids = [getattr(self.envs[index], "instruction_ids", None) for index in indices]
@@ -182,10 +203,24 @@ class FakeBatchEnv:
         return obs
 
     def step(self, actions, indices=None):
-        from sold.envs.vector import check_actions, check_indices
+        self.step_async(actions, indices)
+        return self.step_wait()
 
+    def step_async(self, actions, indices=None):
+        from sold.envs.vector import IN_FLIGHT, check_actions, check_indices
+
+        if self.in_flight:
+            raise RuntimeError(IN_FLIGHT)
         indices = check_indices(indices, self.num_envs)
         check_actions(actions, self.num_envs)
+        self.pending = actions.detach().clone(), indices
+
+    def step_wait(self):
+        from sold.envs.vector import NOTHING_IN_FLIGHT
+
+        if self.pending is None:
+            raise RuntimeError(NOTHING_IN_FLIGHT)
+        (actions, indices), self.pending = self.pending, None
         obs, rewards, dones, infos = zip(*[self.envs[index].step(actions[index]) for index in indices])
         return torch.stack(obs), list(rewards), list(dones), list(infos)
 

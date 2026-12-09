@@ -8,6 +8,7 @@ import random
 import signal
 from sold.envs.vector import SingleEnv, VectorEnv, check_indices, env_worker
 from tests import fakes
+import time
 import torch
 
 
@@ -220,6 +221,154 @@ def test_vector_env_closes_when_a_worker_is_gone(vector_env):
     assert vector_env.closed
 
 
+# ------------------------------------------------------------------ steps sent without waiting (step_async, step_wait)
+@pytest.mark.parametrize("indices", [None, [2, 0]], ids=["all", "some"])
+def test_vector_env_step_async_then_step_wait_is_a_step(vector_env, indices):
+    actions = torch.tensor([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0]])
+    vector_env.reset()
+    assert not vector_env.in_flight
+    assert vector_env.step_async(actions, indices) is None
+    assert vector_env.in_flight
+    split = vector_env.step_wait()
+    assert not vector_env.in_flight
+    vector_env.reset()
+    whole = vector_env.step(actions, indices)
+    assert torch.equal(split[0], whole[0]) and split[1:] == whole[1:]
+    assert _markers(split[0]) == ([3, 1003 % 256, 2003 % 256] if indices is None else [2003 % 256, 3])
+
+
+def test_vector_env_step_async_returns_before_the_workers_have_stepped():
+    gate = multiprocessing.get_context("spawn").Event()
+    env = VectorEnv(functools.partial(fakes.make_gated_fake_env, gate=gate, max_episode_steps=4), num_envs=2, seed=3)
+    try:
+        env.reset()
+        env.step_async(torch.zeros(2, 2))
+        assert not any(connection.poll(0.2) for connection in env.connections)  # Both workers wait at the gate.
+        gate.set()
+        obs, rewards, dones, infos = env.step_wait()
+        assert _time(obs) == [1, 1] and dones == [False, False] and len(rewards) == len(infos) == 2
+    finally:
+        gate.set()
+        env.close()
+
+
+def test_vector_env_takes_the_actions_as_they_were_when_sent(vector_env):
+    vector_env.reset()
+    actions = torch.tensor([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0]])
+    vector_env.step_async(actions)
+    sent = actions.clone()
+    actions.zero_()  # The caller may reuse its tensor (CUDA-graph outputs are overwritten) while the step runs.
+    split = vector_env.step_wait()
+    vector_env.reset()
+    assert torch.equal(split[0], vector_env.step(sent)[0])
+
+
+def test_vector_env_allows_one_step_in_flight(vector_env):
+    vector_env.reset()
+    actions = torch.zeros(3, 2)
+    vector_env.step_async(actions, [1])
+    for request in (
+        lambda: vector_env.step_async(actions),
+        lambda: vector_env.step(actions),
+        lambda: vector_env.reset(),
+        lambda: vector_env.reset([0]),
+    ):
+        with pytest.raises(RuntimeError, match="A step is in flight"):
+            request()
+    obs, _, _, _ = vector_env.step_wait()  # The refused requests sent nothing: the pending step is intact.
+    assert _markers(obs) == [1003 % 256] and _time(obs) == [1]
+    with pytest.raises(RuntimeError, match="No step in flight"):
+        vector_env.step_wait()
+    assert _time(vector_env.step(actions)[0]) == [1, 2, 1]  # Each worker answers in turn.
+
+
+@pytest.mark.parametrize(
+    "actions, indices, error, match",
+    [
+        (torch.zeros(2, 2), [0, 2], ValueError, "actions for all 3 environments"),
+        (torch.zeros(3, 2), [3], ValueError, "out of range"),
+        (torch.zeros(3, 2), [True, False, True], ValueError, "not a mask"),
+    ],
+)
+def test_vector_env_step_async_checks_before_sending_anything(vector_env, actions, indices, error, match):
+    vector_env.reset()
+    with pytest.raises(error, match=match):
+        vector_env.step_async(actions, indices)
+    assert not vector_env.in_flight
+    with pytest.raises(RuntimeError, match="No step in flight"):
+        vector_env.step_wait()
+    assert _time(vector_env.step(torch.zeros(3, 2))[0]) == [1, 1, 1]
+
+
+def test_vector_env_raises_a_workers_error_when_its_step_is_gathered():
+    env = VectorEnv(fakes.make_env_failing_from_seed_1000, num_envs=2)
+    try:
+        env.reset()
+        env.step_async(torch.zeros(2, 2))  # Worker 1 fails, but only its reply tells.
+        with pytest.raises(RuntimeError, match="(?s)Environment worker 1 failed.*step failed"):
+            env.step_wait()
+        assert env.closed and not env.in_flight
+    finally:
+        env.close()
+
+
+def test_vector_env_closes_with_a_step_in_flight(vector_env):
+    vector_env.reset()
+    vector_env.step_async(torch.zeros(3, 2))
+    vector_env.close()  # The workers answer the step, then the close.
+    assert vector_env.closed and not vector_env.in_flight
+    assert not any(process.is_alive() for process in vector_env.processes)
+    with pytest.raises(RuntimeError, match="No step in flight"):
+        vector_env.step_wait()
+
+
+def test_vector_env_closes_when_a_worker_is_gone_while_sending_a_step(vector_env):
+    vector_env.reset()
+    vector_env.connections[2].close()
+    with pytest.raises(RuntimeError, match="Environment worker 2 is gone"):
+        vector_env.step_async(torch.zeros(3, 2))
+    assert vector_env.closed and not vector_env.in_flight
+
+
+def _stepped(env):
+    """How many steps each environment of a SingleEnv or FakeBatchEnv has taken in its episode."""
+    envs = env.envs if hasattr(env, "envs") else [env.env]
+    return [inner.unwrapped.t for inner in envs]
+
+
+@pytest.mark.parametrize(
+    "make, indices",
+    [
+        (lambda: SingleEnv(fakes.make_fake_env()), None),
+        (lambda: SingleEnv(fakes.make_fake_env()), [0]),
+        (lambda: fakes.FakeBatchEnv(3), None),
+        (lambda: fakes.FakeBatchEnv(3), [2, 0]),
+    ],
+    ids=["single", "single_by_index", "batch", "batch_some"],
+)
+def test_in_process_batches_step_when_the_step_is_gathered(make, indices):
+    """SingleEnv and FakeBatchEnv keep VectorEnv's contract; they step in step_wait (no overlap in one process)."""
+    env, reference = make(), make()
+    env.reset()
+    reference.reset()
+    actions = torch.linspace(-1, 1, 2 * env.num_envs).reshape(env.num_envs, 2)
+    sent = actions.clone()
+    env.step_async(actions, indices)
+    assert env.in_flight and _stepped(env) == [0] * env.num_envs
+    actions.zero_()  # Taken as they were when sent.
+    for request in (lambda: env.step_async(sent), lambda: env.step(sent), lambda: env.reset()):
+        with pytest.raises(RuntimeError, match="A step is in flight"):
+            request()
+    split = env.step_wait()
+    whole = reference.step(sent, indices)
+    assert not env.in_flight and torch.equal(split[0], whole[0]) and split[1:] == whole[1:]
+    with pytest.raises(RuntimeError, match="No step in flight"):
+        env.step_wait()
+    with pytest.raises(ValueError, match="actions for all"):
+        env.step_async(torch.zeros(env.num_envs + 1, 2))
+    assert not env.in_flight
+
+
 @pytest.mark.parametrize(
     "ids",
     [[np.zeros(4, np.int64), None], [None, np.zeros(4, np.int64)], [np.zeros(4, np.int64), np.zeros(3, np.int64)]],
@@ -278,9 +427,76 @@ def test_vector_env_terminates_workers_that_do_not_end():
             self.terminated = True
 
     env = object.__new__(VectorEnv)
-    env.closed, env.connections, env.processes = False, [], [StuckProcess()]
+    env.closed, env.connections, env.processes, env._in_flight, env._unread = False, [], [StuckProcess()], None, []
     env.close()
     assert env.processes[0].timeout == 10 and env.processes[0].terminated
+
+
+# A 512x512 frame (768 KiB) is beyond a pipe's buffer (208 KiB): its worker's send blocks until the reply is read, and
+# a worker that never gets to read the close is only terminated after close's 10 s join. close reads the reply first.
+BIG = dict(image_size=(512, 512), max_episode_steps=4)
+
+
+def _closes_quickly(env):
+    start = time.perf_counter()
+    env.close()
+    return time.perf_counter() - start < 5 and not any(process.is_alive() for process in env.processes)
+
+
+def test_vector_env_closes_with_a_step_in_flight_whose_reply_fills_the_pipe():
+    env = VectorEnv(functools.partial(fakes.make_seeded_fake_env, **BIG), num_envs=1)
+    env.reset()
+    env.step_async(torch.zeros(1, 2))
+    assert _closes_quickly(env)
+
+
+def test_vector_env_closes_quickly_when_a_worker_fails_before_the_others_replies_are_read():
+    env = VectorEnv(functools.partial(fakes.make_env_failing_from_seed_1000, **BIG), num_envs=2)
+    env.reset()
+    env.step_async(torch.zeros(2, 2), [1, 0])  # Worker 1's error is read first; worker 0's frame is left unread.
+    with pytest.raises(RuntimeError, match="Environment worker 1 failed"):
+        env.step_wait()
+    assert env.closed and _closes_quickly(env)
+
+
+def test_vector_env_closes_quickly_when_sending_a_step_fails_partway():
+    env = VectorEnv(functools.partial(fakes.make_seeded_fake_env, **BIG), num_envs=3)
+    env.reset()
+    env.connections[2].close()  # Workers 0 and 1 get the step, worker 2 cannot.
+    start = time.perf_counter()
+    with pytest.raises(RuntimeError, match="Environment worker 2 is gone"):
+        env.step_async(torch.zeros(3, 2))
+    assert env.closed and time.perf_counter() - start < 5 and not env.in_flight
+    for process in env.processes[:2]:
+        process.join(5)
+        assert not process.is_alive()
+
+
+def test_vector_env_close_skips_the_replies_of_unresponsive_or_ended_workers():
+    class Connection:
+        def __init__(self, poll):
+            self.result, self.sent, self.closed = poll, [], False
+
+        def poll(self, timeout):
+            if isinstance(self.result, Exception):
+                raise self.result
+            return self.result
+
+        def recv(self):
+            raise AssertionError("nothing to read")
+
+        def send(self, message):
+            self.sent.append(message)
+
+        def close(self):
+            self.closed = True
+
+    env = object.__new__(VectorEnv)
+    env.connections = [Connection(False), Connection(EOFError()), Connection(OSError())]
+    env.closed, env.processes, env._in_flight, env._unread = False, [], [0, 1, 2], [0, 1, 2]
+    env.close()
+    assert not env.in_flight and not env._unread
+    assert all(c.sent == [("close", None)] and c.closed for c in env.connections)
 
 
 def test_env_worker_serves_requests(monkeypatch):
