@@ -219,7 +219,17 @@ class VectorEnv:
         self.action_space.seed(seed)  # The trainer samples random actions from it.
 
     def _send(self, indices: Sequence[int], command: str, actions: np.ndarray | None = None) -> None:
-        """Send command to the workers indices (with each one's row of actions); a failed send closes them all."""
+        """Send command to the workers indices (with each one's row of actions); a failed send closes them all.
+
+        Replies left unread by an interrupted gather (e.g. Ctrl-C while waiting) are read and dropped first, so that
+        they are not taken for the replies to this command."""
+        for index in list(self._unread):
+            try:
+                self.connections[index].recv()
+            except (EOFError, OSError) as error:  # The worker has ended.
+                self.close()
+                raise RuntimeError(f"Environment worker {index} is gone.") from error
+            self._unread.remove(index)
         for index in indices:
             try:
                 self.connections[index].send((command, None if actions is None else actions[index]))

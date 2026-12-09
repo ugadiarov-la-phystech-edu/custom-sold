@@ -16,6 +16,11 @@ class EpisodeRunner:
     dropped. For environments with instructions (env.instruction_ids), the policy also gets instruction=..., each
     environment's episode instruction ids (num_envs, max_length). timings records env_reset, action_selection (with the
     actions' copy to the CPU) and env_step under the phase "collect" or "eval".
+
+    A step can also be taken in two halves, so that the caller works while the environments step: begin_step chooses
+    the actions and sends them (env.step_async), end_step gathers the results (env.step_wait); they are timed as
+    env_send and env_wait instead of env_step. While a step is in flight, begin_step, step, reset and play_episodes
+    raise; abandon_step drops it. self.action is set once the environments have taken the actions.
     """
 
     def __init__(self, env: Any, policy: Callable[..., torch.Tensor], timings: Timings | None = None) -> None:
@@ -28,6 +33,16 @@ class EpisodeRunner:
         self.instruction: torch.Tensor | None = None  # Each episode's instruction ids, (num_envs, max_length).
         self.done = torch.ones(num_envs, dtype=torch.bool)  # No episode in progress.
         self.is_first = torch.ones(num_envs, dtype=torch.bool)  # The next step is the first of its episode.
+        self._in_flight: tuple[list[int], str] | None = None  # The stepped environments and phase of a begun step.
+
+    @property
+    def in_flight(self) -> bool:
+        """Whether a step was begun (begin_step) and its results not yet gathered (end_step)."""
+        return self._in_flight is not None
+
+    def _check_idle(self) -> None:
+        if self.in_flight:
+            raise RuntimeError("A runner step is in flight: gather it with end_step first.")
 
     @property
     def all_done(self) -> bool:
@@ -37,6 +52,7 @@ class EpisodeRunner:
     def reset(self, indices: Sequence[int] | None = None, phase: str = "collect") -> torch.Tensor:
         """Start new episodes in the environments indices (all if None) and return their first observations,
         (len(indices), ...)."""
+        self._check_idle()
         num_envs = self.env.num_envs
         indices = check_indices(indices, num_envs)
         every = indices == list(range(num_envs))
@@ -57,16 +73,65 @@ class EpisodeRunner:
     ) -> tuple[list[int], torch.Tensor, list[float], list[bool], list[dict[str, Any]]]:
         """Take actions chosen in mode ("train", "eval" or "random") in the environments with an episode in progress;
         return their indices and their obs (len(indices), ...), rewards, dones and infos."""
+        indices, action = self._choose_actions(mode, phase)
+        every = len(indices) == self.env.num_envs
+        with self.timings.measure(f"{phase}/env_step"):
+            obs, rewards, dones, infos = self.env.step(action) if every else self.env.step(action, indices)
+        self.action = action
+        return self._take_results(indices, obs, rewards, dones, infos)
+
+    def begin_step(self, mode: str, phase: str = "collect") -> list[int]:
+        """The first half of step: choose the actions and send them (env.step_async), then return the indices of the
+        stepped environments at once. Their environments step while the caller works, until end_step."""
+        indices, action = self._choose_actions(mode, phase)
+        with self.timings.measure(f"{phase}/env_send"):
+            self.env.step_async(action, None if len(indices) == self.env.num_envs else indices)
+        self.action, self._in_flight = action, (indices, phase)
+        return indices
+
+    def end_step(self) -> tuple[list[int], torch.Tensor, list[float], list[bool], list[dict[str, Any]]]:
+        """The second half of step: wait for the results of the step begun by begin_step (timed as env_wait, under
+        its phase) and return them as step does."""
+        if self._in_flight is None:
+            raise RuntimeError("No runner step in flight: begin one with begin_step first.")
+        (indices, phase), self._in_flight = self._in_flight, None
+        with self.timings.measure(f"{phase}/env_wait"):
+            obs, rewards, dones, infos = self.env.step_wait()
+        return self._take_results(indices, obs, rewards, dones, infos)
+
+    def abandon_step(self) -> None:
+        """Drop the step in flight, if any (after an error between begin_step and end_step): wait for its results
+        (ignoring an error of the environments) and mark its environments' episodes ended, so that the runner can
+        reset them."""
+        if self._in_flight is None:
+            return
+        (indices, _), self._in_flight = self._in_flight, None
+        self.done[indices] = True
+        try:
+            self.env.step_wait()
+        except Exception:  # E.g. a worker's error: the environments are closed, and the caller's error goes on.
+            pass
+
+    @torch.no_grad()
+    def _choose_actions(self, mode: str, phase: str) -> tuple[list[int], torch.Tensor]:
+        """The environments with an episode in progress and the next actions, chosen by the policy (without
+        gradients, also when the caller trains between begin_step and end_step)."""
+        self._check_idle()
         indices = (~self.done).nonzero().flatten().tolist()
         if not indices:
             raise RuntimeError("No episode in progress: reset the environments first.")
         assert self.obs is not None  # Set by the reset that started the episodes.
-        every = len(indices) == self.env.num_envs
         with self.timings.measure(f"{phase}/action_selection"):
             instruction = {} if self.instruction is None else {"instruction": self.instruction}
-            self.action = self.policy(self.obs, is_first=self.is_first | self.done, mode=mode, **instruction).cpu()
-        with self.timings.measure(f"{phase}/env_step"):
-            obs, rewards, dones, infos = self.env.step(self.action) if every else self.env.step(self.action, indices)
+            action = self.policy(self.obs, is_first=self.is_first | self.done, mode=mode, **instruction).cpu()
+        return indices, action
+
+    def _take_results(
+        self, indices: list[int], obs: torch.Tensor, rewards: list[float], dones: list[bool], infos: list[dict]
+    ) -> tuple[list[int], torch.Tensor, list[float], list[bool], list[dict[str, Any]]]:
+        """Record the stepped environments' observations and episode ends; return the step's results."""
+        every = len(indices) == self.env.num_envs
+        assert self.obs is not None  # Set by the reset that started the episodes (checked by _choose_actions).
         self.obs = obs if every else self._replace_rows(self.obs, indices, obs)
         self.done[indices], self.is_first[indices] = torch.tensor(dones, dtype=torch.bool), False
         return indices, obs, rewards, dones, infos
@@ -90,6 +155,7 @@ class EpisodeRunner:
         step's "success" (if that step reports one) and "success_sum", the number of its steps whose info reports
         success (see success_fraction).
         """
+        self._check_idle()
         if not self.all_done:
             raise RuntimeError("Current training episode must have terminated before playing an episode.")
         num_envs = self.env.num_envs

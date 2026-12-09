@@ -689,6 +689,181 @@ def test_runner_plays_episodes_in_batches_of_environments():
         runner.play_episodes("eval", 1, render=lambda env: None)
 
 
+# ------------------------------------------------------- a runner step in two halves (begin_step, end_step)
+def _instructed_batch_runner(timings=None):
+    """A runner of two fake environments with instructions (episodes of 2 and 5 steps); its policy records each call
+    and acts by the step and environment, so that two runners driven alike choose alike."""
+    calls = []
+
+    def policy(obs, is_first, mode, instruction):
+        calls.append((is_first.tolist(), mode, instruction.tolist()))
+        steps = torch.tensor(_steps_of(obs), dtype=torch.float32)
+        return torch.stack([steps / 10, -steps / 10], dim=1)
+
+    env = fakes.FakeBatchEnv(2, episode_lengths=[2, 5], instruction={"max_length": 4})
+    return EpisodeRunner(env, policy, timings), calls
+
+
+def _restart_ended(runner):
+    ended = runner.done.nonzero().flatten().tolist()
+    if ended:
+        runner.reset(ended)
+
+
+def test_runner_split_step_is_a_step():
+    """begin_step then end_step does what step does, through restarts of single environments."""
+    whole, whole_calls = _instructed_batch_runner()
+    split, split_calls = _instructed_batch_runner()
+    for runner in (whole, split):
+        runner.reset()
+    for _ in range(12):
+        for runner in (whole, split):
+            _restart_ended(runner)
+        expected = whole.step("train")
+        sent = split.begin_step("train")
+        assert split.in_flight and split.env.in_flight and sent == expected[0]
+        got = split.end_step()
+        assert not split.in_flight and not split.env.in_flight
+        assert got[0] == expected[0] and torch.equal(got[1], expected[1]) and got[2:] == expected[2:]
+        for name in ("obs", "action", "done", "is_first", "instruction"):
+            assert torch.equal(getattr(split, name), getattr(whole, name)), name
+    assert split_calls == whole_calls and len(split_calls) == 12
+    assert {tuple(is_first) for is_first, _, _ in split_calls} >= {(True, False), (False, True), (False, False)}
+
+
+def test_runner_chooses_the_actions_when_the_step_begins():
+    runner, calls = _batch_runner([3, 8])
+    runner.reset()
+    assert runner.begin_step("eval") == [0, 1] and calls == [[True, True]]
+    assert runner.is_first.tolist() == [True, True]  # Until the results are in.
+    runner.end_step()
+    assert calls == [[True, True]] and runner.is_first.tolist() == [False, False]
+
+
+def test_runner_allows_one_step_in_flight():
+    runner, calls = _batch_runner([3, 8])
+    with pytest.raises(RuntimeError, match="No runner step in flight"):
+        runner.end_step()
+    runner.reset()
+    runner.begin_step("eval")
+    for request in (
+        lambda: runner.begin_step("eval"),
+        lambda: runner.step("eval"),
+        lambda: runner.reset(),
+        lambda: runner.reset([0]),
+        lambda: runner.play_episodes("eval", 1),
+    ):
+        with pytest.raises(RuntimeError, match="A runner step is in flight"):
+            request()
+    assert len(calls) == 1  # The refused requests chose no actions.
+    indices, obs, _, dones, _ = runner.end_step()
+    assert indices == [0, 1] and _steps_of(obs) == [1, 1] and dones == [False, False]
+    with pytest.raises(RuntimeError, match="No runner step in flight"):
+        runner.end_step()
+    assert _steps_of(runner.step("eval")[1]) == [2, 2]
+
+
+def test_runner_split_step_of_some_environments():
+    runner, _ = _batch_runner([1, 8])
+    runner.reset()
+    runner.step("eval")  # Environment 0's episode ends.
+    assert runner.begin_step("eval") == [1]
+    indices, obs, _, _, _ = runner.end_step()
+    assert indices == [1] and obs.shape == (1, 3, 16, 16) and _steps_of(runner.obs) == [1, 2]
+
+
+def test_runner_split_step_needs_an_episode_in_progress():
+    runner, calls = _batch_runner([1, 1])
+    with pytest.raises(RuntimeError, match="No episode in progress"):
+        runner.begin_step("eval")
+    assert not runner.in_flight and not calls
+
+
+def test_runner_clears_its_step_when_gathering_it_fails(monkeypatch):
+    runner, _ = _batch_runner([3, 8])
+    runner.reset()
+    runner.begin_step("eval")
+
+    def failing_wait():
+        runner.env.pending = None
+        raise RuntimeError("Environment worker 1 failed")
+
+    monkeypatch.setattr(runner.env, "step_wait", failing_wait)
+    with pytest.raises(RuntimeError, match="worker 1 failed"):
+        runner.end_step()
+    assert not runner.in_flight and runner.done.tolist() == [False, False]
+
+
+def test_runner_times_the_sent_and_awaited_halves_of_a_step():
+    timings = Timings()
+    runner, _ = _instructed_batch_runner(timings)
+    runner.reset()
+    timings.summary()
+    runner.begin_step("train")
+    runner.end_step()
+    assert set(timings.summary()) == {"collect/action_selection", "collect/env_send", "collect/env_wait"}
+    runner.begin_step("eval", phase="eval")
+    runner.end_step()  # Timed under the phase its step began in.
+    assert set(timings.summary()) == {"eval/action_selection", "eval/env_send", "eval/env_wait"}
+    runner.step("train")  # One measure for the whole step, as before.
+    assert set(timings.summary()) == {"collect/action_selection", "collect/env_step"}
+
+
+def test_runner_chooses_actions_without_gradients():
+    """Also when the caller trains (with gradients) between begin_step and end_step."""
+    grad_enabled = []
+
+    def policy(obs, is_first, mode):
+        grad_enabled.append(torch.is_grad_enabled())
+        return torch.zeros(obs.shape[0], 2)
+
+    runner = EpisodeRunner(fakes.FakeBatchEnv(2), policy)
+    runner.reset()
+    with torch.enable_grad():
+        runner.begin_step("train")
+        runner.end_step()
+        runner.step("train")
+    assert grad_enabled == [False, False]
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["step", "begin_step"])
+def test_runner_keeps_its_last_action_when_the_environments_refuse_the_new_one(split):
+    actions = iter([torch.full((2, 2), 0.5), torch.zeros(3, 2)])  # The second has a row too many.
+    runner = EpisodeRunner(fakes.FakeBatchEnv(2), lambda obs, is_first, mode: next(actions))
+    runner.reset()
+    runner.step("eval")
+    with pytest.raises(ValueError, match="actions for all 2 environments"):
+        runner.begin_step("eval") if split else runner.step("eval")
+    assert torch.equal(runner.action, torch.full((2, 2), 0.5)) and not runner.in_flight and not runner.env.in_flight
+
+
+def test_runner_abandons_a_step_in_flight():
+    runner, _ = _batch_runner([3, 8, 8])
+    runner.abandon_step()  # Nothing in flight: nothing to do.
+    runner.reset()
+    runner.step("eval")
+    runner.reset([0])
+    runner.begin_step("eval")
+    runner.abandon_step()
+    assert not runner.in_flight and not runner.env.in_flight and runner.all_done  # Every stepped episode ended.
+    runner.reset()
+    assert _steps_of(runner.step("eval")[1]) == [1, 1, 1]
+
+
+def test_runner_abandons_a_step_whose_environments_failed(monkeypatch):
+    runner, _ = _batch_runner([3, 8])
+    runner.reset()
+    runner.begin_step("eval")
+
+    def failing_wait():
+        runner.env.pending = None
+        raise RuntimeError("Environment worker 1 failed")
+
+    monkeypatch.setattr(runner.env, "step_wait", failing_wait)
+    runner.abandon_step()  # The failure is the environments' to report: the caller's own error goes on.
+    assert not runner.in_flight and runner.all_done
+
+
 def _fit_three_environments(tmp_path):
     sold = make_tiny_sold(fakes.FakeBatchEnv(3), max_steps=40, save_replay_buffer=False)
     return sold, fit_sold(sold, tmp_path)

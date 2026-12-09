@@ -330,6 +330,27 @@ def test_vector_env_closes_when_a_worker_is_gone_while_sending_a_step(vector_env
     assert vector_env.closed and not vector_env.in_flight
 
 
+def test_vector_env_drops_the_replies_an_interrupted_wait_left_unread(vector_env):
+    """As after Ctrl-C while step_wait waited: the replies still in the pipes are not taken for the next request's."""
+    vector_env.reset()
+    vector_env.step_async(torch.zeros(3, 2))
+    vector_env._in_flight = None  # step_wait cleared it, and was interrupted before reading the replies.
+    obs = vector_env.reset([1, 2])
+    assert _markers(obs) == [1003 % 256, 2003 % 256] and _time(obs) == [0, 0]
+    assert _time(vector_env.step(torch.zeros(3, 2))[0]) == [2, 1, 1]  # Environment 0 kept its stepped episode.
+
+
+def test_vector_env_closes_when_a_worker_ends_before_its_unread_reply(vector_env):
+    vector_env.reset()
+    vector_env.step_async(torch.zeros(3, 2))
+    vector_env._in_flight = None
+    vector_env.connections[1].recv()  # Read, then the pipe breaks, as if the worker ended.
+    vector_env.connections[1].close()
+    with pytest.raises(RuntimeError, match="Environment worker 1 is gone"):
+        vector_env.reset()
+    assert vector_env.closed
+
+
 def _stepped(env):
     """How many steps each environment of a SingleEnv or FakeBatchEnv has taken in its episode."""
     envs = env.envs if hasattr(env, "envs") else [env.env]
