@@ -89,6 +89,13 @@
    step's slots with its own Grounding.\\
    SAVi (frozen, or fine-tuned with \texttt{finetune\_autoencoder}) and the dynamics model see only images (and
    actions). The instruction enters only the heads, through $\mathbf g_t$.};
+% Badges: the numbered items of the architecture (README).
+\node[badge] at ($(savi0.north west)+(-0.05,0.3)$) {1};
+\node[badge] at ($(ids.north west)+(-0.55,0.15)$) {2};
+\node[badge] at ($(ie.east)+(0.45,0.35)$) {3};
+\node[badge] at ($(gr0.north west)+(-0.25,0.2)$) {4};
+\node[badge] at ($(sat.north west)+(0.05,0.05)$) {5};
+\node[badge] at ($(out0.west)+(-0.45,0.15)$) {6};
 % ======================================================================= imagination inset
 \begin{scope}[shift={(25.3,0)}]
   \node[font=\large,anchor=base] at (2.85,\yOut+0.2) {Imagination (training)};

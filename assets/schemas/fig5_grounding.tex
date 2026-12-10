@@ -1,0 +1,199 @@
+\documentclass[tikz,border=8pt]{standalone}
+\input{style}
+\begin{document}
+\begin{tikzpicture}[branch/.style={circle,fill=black,inner sep=0pt,minimum size=4.5pt}]
+\def\cs{0.95}  % attention matrix cell size
+% ======================================================================= title
+\node[badge] (b4) at (-0.4,16.3) {4};
+\node[anchor=west,font=\LARGE] at ($(b4.east)+(0.15,0)$)
+  {Grounding: the words of the instruction attend over the slots of step $t$};
+\node[anchor=west,note,font=\normalsize] at (0.0,15.55)
+  {\texttt{TextSlotCrossAttention} (\texttt{sold/modeling/sold/grounding.py}): text as query. One per head (reward
+   predictor, actor, critic); it runs at every step $t$ of a sequence, real or imagined.};
+
+% ======================================================================= (a) the pipeline of one grounding block
+\node[anchor=west,font=\large] at (0,14.55) {(a) the blocks};
+\def\yP{13.2}
+\foreach \k in {0,...,7} {
+  \ifnum\k<4
+    \node[sq,fill=langvec,minimum width=0.24cm,minimum height=0.55cm] (pw\k) at (0.45+0.3*\k,\yP) {};
+  \else
+    \node[sq,fill=black!8,draw=black!35,dashed,minimum width=0.24cm,minimum height=0.55cm] (pw\k) at (0.45+0.3*\k,\yP) {};
+  \fi
+}
+\begin{scope}[on background layer]\node[group,fit=(pw0)(pw7),inner sep=3pt] (pW) {};\end{scope}
+\node[anchor=north,font=\footnotesize,align=center] at (pW.south) {$\mathbf W$: $L\times256$\\[-2pt]from the Instruction Encoder};
+\node[blk,fill=attn,minimum width=4.3cm,minimum height=1.15cm] (psa) at (6.6,\yP)
+  {Self-Attention among the words\\[-2pt]\footnotesize RMSNorm; padded keys masked;\\[-3pt]\footnotesize residual};
+\node[blk,fill=attn,minimum width=4.3cm,minimum height=1.15cm,line width=1.4pt] (pca) at (11.9,\yP)
+  {Cross-Attention words $\to$ keys\\[-2pt]\footnotesize keys: slot tokens of step $t$ + null;\\[-3pt]\footnotesize residual \;(detailed in (b))};
+\node[blk,fill=mlp,minimum width=3.4cm,minimum height=1.15cm] (pmlp) at (16.65,\yP)
+  {MLP\\[-2pt]\footnotesize RMSNorm, $256\to512\to256$,\\[-3pt]\footnotesize SiLU; residual};
+\node[blk,fill=white,minimum width=3.3cm,minimum height=1.15cm] (pmean) at (21.25,\yP)
+  {Mean over the words\\[-2pt]\footnotesize the real words only\\[-3pt]\footnotesize (padding dropped)};
+\node[bar,fill=langvec,minimum height=0.62cm] (pg) at (23.75,\yP) {};
+\node[anchor=west,font=\Large] at (pg.east) {$\mathbf g_t$};
+\node[anchor=north,font=\footnotesize,align=center] at (pg.south) {$256$};
+\draw[flow] (pW.east) -- (psa.west);
+\draw[flow] (psa.east) -- (pca.west);
+\draw[flow] (pca.east) -- (pmlp.west);
+\draw[flow] (pmlp.east) -- (pmean.west);
+\draw[flow,langvec] (pmean.east) -- (pg.west);
+\draw[decorate,decoration={brace,amplitude=6pt},line width=0.8pt]
+  ($(psa.north west)+(0,0.15)$) -- ($(pmlp.north east)+(0,0.15)$)
+  node[midway,above=7pt,font=\normalsize] {$\times N_G$ \quad\footnotesize\textcolor{black!70}{(\texttt{grounding\_layers}: 1; 2 in the Stack run)}};
+\node[note,anchor=north west] at ($(psa.south west)+(0,-0.15)$)
+  {block 1: the words are the same at every step,\\so this runs once per sequence, then the\\words are copied to each of the $T$ steps};
+
+% ======================================================================= (b) the cross-attention at step t
+\node[anchor=west,font=\large] at (0,10.75) {(b) cross-attention at step $t$ \;\normalsize\textcolor{black!70}{(weights are illustrative)}};
+% Where the keys come from: X_t -> SAVi -> slots -> Linear.
+\node[draw,line width=0.8pt,inner sep=0pt] (img) at (1.5,8.3) {\includegraphics[width=2.0cm]{frames/frame_1.png}};
+\node[anchor=north,font=\Large] at (img.south) {$\mathbf X_t$};
+\node[blk,fill=parse,minimum width=1.2cm,minimum height=0.8cm] (savi) at (3.55,8.3) {SAVi};
+\draw[flow] (img.east) -- (savi.west);
+\slotset{S}{(5.25,8.3)}
+\node[anchor=north,font=\Large] at (S.south) {$\mathbf S_t$};
+\node[anchor=north,font=\footnotesize,align=center] at ($(S.south)+(0,-0.55)$) {$K$ slots};
+\draw[flow] (savi.east) -- (S.west);
+\node[blk,fill=white,minimum width=1.6cm,font=\sffamily\footnotesize] (lin) at (7.25,8.3) {Linear\\[-3pt]slot $\to256$};
+\draw[flow] (S.east) -- (lin.west);
+\node[note,anchor=north,align=center] at (7.25,7.6) {the head's own\\slot projection};
+
+% The attention matrix: rows = words (queries), columns = keys (K slot tokens and the null token).
+\def\mx{10.6}\def\my{8.35}  % top-left corner of the matrix
+\def\colnames{{"red","green","blue","teal","arm","table","null"}}
+\def\colfill{{"red!70","green!60!black!60","blue!55","teal!60","black!35","black!12","white"}}
+\def\rownames{{"reach","the","red","object","0","0","0","0"}}
+% weights[row][col], rows sum to 1 (illustrative).
+\def\W{{{0.05,0.04,0.04,0.04,0.62,0.05,0.16},
+        {0.03,0.03,0.03,0.03,0.04,0.12,0.72},
+        {0.81,0.03,0.02,0.02,0.03,0.02,0.07},
+        {0.34,0.13,0.12,0.12,0.04,0.05,0.20},
+        {0.14,0.14,0.14,0.14,0.14,0.15,0.15},
+        {0.14,0.14,0.14,0.14,0.14,0.15,0.15},
+        {0.14,0.14,0.14,0.14,0.14,0.15,0.15},
+        {0.14,0.14,0.14,0.14,0.14,0.15,0.15}}}
+\foreach \j in {0,...,6} {
+  \pgfmathsetmacro{\cx}{\mx+\cs*(\j+0.5)}
+  \pgfmathsetmacro{\cf}{\colfill[\j]}
+  \pgfmathsetmacro{\cn}{\colnames[\j]}
+  \ifnum\j<6
+    \node[circle,draw,line width=0.6pt,fill=\cf,minimum size=0.42cm,inner sep=0pt] (key\j) at (\cx,\my+0.95) {};
+    \node[font=\scriptsize,anchor=south] at (key\j.north) {$s_{\the\numexpr\j+1\relax}$};
+  \else
+    \node[sq,fill=white,line width=1pt,minimum size=0.42cm] (key\j) at (\cx,\my+0.95) {};
+    \node[font=\scriptsize,anchor=south] at (key\j.north) {null};
+  \fi
+  \node[font=\scriptsize,anchor=north,text=black!70] at (\cx,\my+0.62) {\cn};
+}
+\begin{scope}[on background layer]\node[group,fit=(key0)(key6),inner sep=3pt] (keys) {};\end{scope}
+\node[anchor=south,font=\footnotesize,align=center] at ($(keys.north)+(0,0.3)$)
+  {keys = values: RMSNorm of the $K$ slot tokens of step $t$ and a learned null token};
+\draw[flow,rounded corners=4pt] (lin.east) -- ($(lin.east)+(0.6,0)$) |- (keys.west);
+\foreach \i in {0,...,7} {
+  \pgfmathsetmacro{\cy}{\my-\cs*(\i+0.5)}
+  \pgfmathsetmacro{\rn}{\rownames[\i]}
+  \ifnum\i<4
+    \node[cell,fill=encoder!55,minimum width=1.25cm,minimum height=\cs cm-0.08cm,anchor=east] (row\i) at (\mx-0.12,\cy) {\rn};
+  \else
+    \node[cell,fill=white,text=pad,draw=black!35,dashed,minimum width=1.25cm,minimum height=\cs cm-0.08cm,anchor=east] (row\i) at (\mx-0.12,\cy) {pad};
+  \fi
+  \foreach \j in {0,...,6} {
+    \pgfmathsetmacro{\w}{\W[\i][\j]}
+    \pgfmathsetmacro{\pct}{int(min(100,\w*120))}
+    \pgfmathsetmacro{\cx}{\mx+\cs*(\j+0.5)}
+    \ifnum\i<4
+      \node[draw=black!30,line width=0.4pt,fill=langvec!\pct!white,minimum size=\cs cm,inner sep=0pt,
+            font=\sffamily\scriptsize] at (\cx,\cy) {\pgfmathprintnumber[fixed,precision=2]{\w}};
+    \else
+      \node[draw=black!20,line width=0.4pt,fill=black!4,minimum size=\cs cm,inner sep=0pt,font=\sffamily\scriptsize,text=black!35]
+        at (\cx,\cy) {\pgfmathprintnumber[fixed,precision=2]{\w}};
+    \fi
+  }
+}
+\draw[line width=1pt] (\mx,\my) rectangle (\mx+7*\cs,\my-8*\cs);
+\draw[line width=0.7pt,dashed] (\mx,\my-4*\cs) -- (\mx+7*\cs,\my-4*\cs);
+\draw[line width=0.7pt] (\mx+6*\cs,\my) -- (\mx+6*\cs,\my-8*\cs);
+\node[anchor=east,font=\footnotesize,align=right] at ($(row2.west)+(-0.15,-0.45)$)
+  {queries:\\[-2pt]RMSNorm\\[-2pt]of the words};
+\node[note,anchor=north,align=center] at (\mx+3.5*\cs,\my-8*\cs-0.1)
+  {softmax over each row: 8 heads (32 dims each), averaged here.\\
+   Padded words are queries too, but the mean drops them.};
+
+% Right of the matrix: the attended values update each word.
+\def\rx{19.3}
+\node[blk,fill=white,minimum width=4.4cm,minimum height=1.3cm,anchor=west] (sum) at (\rx,\my-1.3)
+  {$\mathbf u_i = \sum_j a_{ij}\,\mathbf v_j$\\[-2pt]\footnotesize per head, concatenated, out-projection\\[-3pt]\footnotesize (zero at initialization)};
+\draw[flow] (\mx+7*\cs+0.1,\my-1.3) -- (sum.west);
+\node[plus] (res) at ($(sum.east)+(0.8,0)$) {};
+\draw[flow] (sum.east) -- (res.west);
+\node[anchor=south,font=\footnotesize] at (res.north) {$\mathbf w_i + \mathbf u_i$};
+% The grounded words, after the MLP.
+\foreach \k in {0,...,3} {
+  \node[sq,fill=langvec,minimum width=0.24cm,minimum height=0.55cm] (gw\k) at (\rx+1.25+0.3*\k,\my-4.0) {};
+}
+\begin{scope}[on background layer]\node[group,fit=(gw0)(gw3),inner sep=3pt] (gW) {};\end{scope}
+\node[anchor=west,font=\footnotesize,align=left] at ($(gW.east)+(0.15,0)$) {grounded words\\[-2pt]reach the red object};
+\draw[flow,rounded corners=4pt] (res.south) |- ($(gW.north)+(0,0.45)$) -- (gW.north);
+\node[anchor=east,font=\footnotesize] at ($(res.south)+(-0.1,-0.5)$) {MLP (residual)};
+\node[blk,fill=white,minimum width=2.6cm,font=\sffamily\footnotesize] (mean) at (\rx+1.7,\my-5.6)
+  {mean over\\[-3pt]the 4 real words};
+\draw[flow] (gW.south) -- (mean.north);
+\node[bar,fill=langvec,minimum height=0.62cm] (g) at (\rx+1.7,\my-6.9) {};
+\node[anchor=west,font=\Large] at (g.east) {$\mathbf g_t$};
+\draw[flow,langvec] (mean.south) -- (g.north);
+\node[note,anchor=west] at ($(g.east)+(0.7,0)$)
+  {to step $t$'s [out] token in the\\Slot Aggregation Transformer (Fig.~6)};
+
+% Reading the example rows.
+\node[note,anchor=north west,text width=6.3cm] at (\rx+6.6,\my+1.3)
+  {\textbf{Reading the rows}\\[2pt]
+   \textbf{red} finds the slot of the red object.\\[2pt]
+   \textbf{reach} looks at the arm.\\[2pt]
+   \textbf{the} names no object: it attends to the \textbf{null} token, a learned vector, so that its update
+   carries no slot.\\[2pt]
+   \textbf{object} spreads over the objects; with $N_G=2$, a second block lets it first read what \textbf{red} found
+   (self-attention) and then attend again.\\[4pt]
+   Which slot holds which object is SAVi's choice and changes between episodes: the attention is by content, not
+   by slot index.};
+
+% ======================================================================= (c) every step: the same words, new slots
+\def\yc{-5.2}
+\node[anchor=west,font=\large] at (0,-1.2) {(c) over time: the same words $\mathbf W$, each step's own slots};
+\foreach \t in {0,1,2} {
+  \pgfmathsetmacro{\x}{1.6+6.2*\t}
+  \node[draw,line width=0.8pt,inner sep=0pt] (ti\t) at (\x,\yc) {\includegraphics[width=1.6cm]{frames/frame_\t.png}};
+  \node[anchor=north,font=\large] at (ti\t.south) {$\mathbf X_{\t}$};
+  \slotset{tS\t}{(\x+2.45,\yc)}
+  \node[anchor=north,font=\large] at (tS\t.south) {$\mathbf S_{\t}$};
+  \draw[flow] (ti\t.east) -- node[above,font=\scriptsize]{SAVi} (tS\t.west);
+  \node[blk,fill=lang,minimum width=1.9cm,minimum height=0.8cm,font=\sffamily\footnotesize] (tg\t) at (\x+2.45,\yc+2.0) {Grounding};
+  \draw[flow] (tS\t.north) -- (tg\t.south);
+  \node[bar,fill=langvec,minimum height=0.55cm] (tgv\t) at (\x+4.15,\yc+2.0) {};
+  \node[anchor=west,font=\large] at (tgv\t.east) {$\mathbf g_{\t}$};
+  \draw[flow,langvec] (tg\t.east) -- (tgv\t.west);
+}
+\foreach \k in {0,...,7} {
+  \ifnum\k<4
+    \node[sq,fill=langvec,minimum width=0.2cm,minimum height=0.45cm] (bw\k) at (-1.6+0.25*\k,\yc+2.0) {};
+  \else
+    \node[sq,fill=black!8,draw=black!35,dashed,minimum width=0.2cm,minimum height=0.45cm] (bw\k) at (-1.6+0.25*\k,\yc+2.0) {};
+  \fi
+}
+\begin{scope}[on background layer]\node[group,fit=(bw0)(bw7),inner sep=2pt] (bW) {};\end{scope}
+\node[anchor=south,font=\large] at (bW.north) {$\mathbf W$};
+\draw[line width=0.9pt,langvec] (bW.east) -- (0.5,\yc+2.0) -- (0.5,\yc+3.0) -- (1.6+6.2*2+2.45,\yc+3.0);
+\foreach \t in {0,1,2} {
+  \pgfmathsetmacro{\x}{1.6+6.2*\t}
+  \node[circle,fill=langvec,inner sep=0pt,minimum size=4.5pt] at (\x+2.45,\yc+3.0) {};
+  \draw[flow,langvec] (\x+2.45,\yc+3.0) -- (tg\t.north);
+}
+\node[note,anchor=north west,text width=11.5cm] at (20.0,\yc+3.2)
+  {Shapes: $\mathbf W$ is $(B, L, 256)$; the slot tokens $(B, T, K, 256)$ become the keys $(B\!\cdot\!T, K{+}1, 256)$;
+   $\mathbf g$ is $(B, T, 256)$, one vector per step. As the arm moves, the slots change and so does
+   $\mathbf g_t$: the heads get the instruction read against the current scene.\\[3pt]
+   At initialization every output projection is zero, so $\mathbf g_t$ is the plain mean of the encoded words: the
+   heads see the instruction from the first update, and the grounding is learned on top.};
+\end{tikzpicture}
+\end{document}

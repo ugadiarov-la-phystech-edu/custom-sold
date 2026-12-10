@@ -1,0 +1,74 @@
+\documentclass[tikz,border=8pt]{standalone}
+\input{style}
+\begin{document}
+\begin{tikzpicture}
+\def\u{0.3}   % cm per step
+\def\rh{1.15} % row height
+% ======================================================================= title
+\node[anchor=west,font=\LARGE] at (-2.2,7.0) {Independent episodes: each environment ends and restarts on its own};
+\node[anchor=north west,note,font=\normalsize,text width=27cm] at (-2.2,6.45)
+  {The ``indep'' of \texttt{static-s5a-indep}: \texttt{EpisodeRunner} (\texttt{sold/utils/episode\_runner.py}),
+   \texttt{VectorEnv} (\texttt{sold/envs/vector.py}), the replay buffer's streams (\texttt{sold/data/ring\_buffer.py}).
+   Example: Stack, 50-step episodes that end early when a block falls off the table.};
+% Axis.
+\draw[->,line width=0.8pt] (0,4.6) -- (80*\u+0.4,4.6) node[right,font=\footnotesize] {collection step};
+\foreach \s in {0,10,...,80} {
+  \draw[line width=0.6pt] (\s*\u,4.5) -- (\s*\u,4.7);
+  \node[font=\scriptsize,anchor=south] at (\s*\u,4.7) {\s};
+}
+% Episodes: row/start/length/color/label/early end?/stored?
+\foreach \r/\s/\l/\c/\lab/\early/\kept in {
+  0/0/50/encoder/{put the red block on the blue one}/0/1,
+  0/50/30/slotC/{put the green block on the red one}/0/1,
+  1/0/23/slotB/{put the blue block on the green one}/1/1,
+  1/23/50/encoder/{put the red block on the yellow one}/0/1,
+  1/73/7/slotA/{}/0/1,
+  2/0/9/slotA/{}/1/0,
+  2/9/50/slotC/{put the yellow block on the blue one}/0/1,
+  2/59/21/slotB/{}/0/1,
+  3/0/50/slotB/{put the blue block on the red one}/0/1,
+  3/50/30/encoder/{put the green block on the yellow one}/0/1} {
+  \pgfmathsetmacro{\y}{3.6-\rh*\r}
+  \pgfmathsetmacro{\xa}{\s*\u}
+  \pgfmathsetmacro{\xb}{(\s+\l)*\u}
+  \ifnum\kept=1
+    \draw[line width=0.7pt,fill=\c,rounded corners=2pt] (\xa+0.03,\y-0.34) rectangle (\xb-0.03,\y+0.34);
+  \else
+    \draw[line width=0.7pt,fill=\c,rounded corners=2pt,dashed,opacity=0.55] (\xa+0.03,\y-0.34) rectangle (\xb-0.03,\y+0.34);
+    \node[font=\bfseries\large,text=red!70!black] at ($(\xa,\y)!0.5!(\xb,\y)$) {$\times$};
+  \fi
+  \node[font=\sffamily\scriptsize] at ($(\xa,\y)!0.5!(\xb,\y)$) {\lab};
+  \ifnum\early=1
+    \node[font=\scriptsize,text=red!70!black,anchor=north] at (\xb-0.05,\y-0.36) {block fell};
+  \fi
+  \draw[line width=1.3pt] (\xa,\y-0.45) -- (\xa,\y+0.45);
+}
+% The run continues past the window.
+\foreach \r in {0,1,2,3} {
+  \pgfmathsetmacro{\y}{3.6-\rh*\r}
+  \node[anchor=east,font=\normalsize] at (-0.25,\y) {env \r};
+  \node[font=\bfseries] at (80*\u+0.45,\y) {$\cdots$};
+}
+\node[anchor=east,font=\normalsize] at (-0.25,3.6-\rh*4) {$\vdots$};
+\node[anchor=west,font=\footnotesize] at (0,3.6-\rh*4) {env 4 \dots\ env 11 alike};
+% A moment: step 23, where env 1 restarts.
+\draw[line width=1pt,dashed,outtok] (23*\u,4.4) -- (23*\u,-1.3);
+\node[font=\footnotesize,text=outtok,anchor=north] at (23*\u,-1.3) {step 23};
+\node[note,anchor=north west,text width=8.1cm] at (-2.2,-2.0)
+  {\textbf{At step 23} env 1's episode has ended (a block fell): only env 1 is reset, with a new
+   instruction $\mathbf c^1$; the others go on with their own. The actor then gets\\[2pt]
+   \texttt{is\_first} = \texttt{[0, 1, 0, 0, \dots]} \quad and each env's step: \texttt{[23, 0, 14, 23, \dots]}\\[2pt]
+   so env 1's row of the slot history is zeroed and SAVi starts it from its initial slots, while the other
+   rows continue from their last slots.};
+\node[note,anchor=north west,text width=8.6cm] at (7.0,-2.0)
+  {\textbf{Replay buffer}: each environment is a stream; an episode is stored when it ends. One shorter than a
+   training sequence (18 steps, like env 2's first, crossed) is dropped and counted in
+   \texttt{train/skipped\_episodes}. Every stored step carries its episode's $\mathbf c$, so a sequence
+   sampled within one episode has one instruction.};
+\node[note,anchor=north west,text width=8.0cm] at (16.3,-2.0)
+  {\textbf{Before} (lockstep) the environments' episodes had to end together, at the same step, which is fine
+   for fixed-length episodes but not for Stack's early ends. Now only an \textbf{evaluation} waits: when one is due,
+   the environments finish their episodes first, so it and its checkpoint come with no episode in progress.
+   Evaluation itself plays rounds of 12 episodes, each environment starting its next as soon as its last ends.};
+\end{tikzpicture}
+\end{document}

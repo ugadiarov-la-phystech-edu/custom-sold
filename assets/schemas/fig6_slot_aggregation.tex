@@ -1,0 +1,135 @@
+\documentclass[tikz,border=8pt]{standalone}
+\input{style}
+\begin{document}
+\begin{tikzpicture}[branch/.style={circle,fill=black,inner sep=0pt,minimum size=4.5pt}]
+% ======================================================================= title
+\node[badge] (b5) at (-0.4,17.3) {5};
+\node[anchor=west,font=\LARGE] at ($(b5.east)+(0.15,0)$)
+  {Slot Aggregation Transformer: from a sequence of slot sets to one prediction per step};
+\node[anchor=west,note,font=\normalsize] at (0.0,16.55)
+  {\texttt{SlotAggregationTransformer} (\texttt{sold/modeling/sold/slot\_aggregation\_transformer.py}), inside every
+   head's \texttt{Predictor} (\texttt{prediction.py}). The layers themselves: Fig.~3; the full mask: Fig.~4.};
+
+% ======================================================================= (a) building the tokens of each step
+\node[anchor=west,font=\large] at (0,15.5) {(a) the tokens of each step};
+\def\yS{11.2}\def\yL{12.75}\def\yT{14.3}
+\foreach \t/\lab in {0/0,1/1,2/2} {
+  \pgfmathsetmacro{\x}{1.6+5.6*\t}
+  \slotset{S\t}{(\x,\yS)}
+  \node[anchor=north,font=\Large] at (S\t.south) {$\mathbf S_{\lab}$};
+  \node[blk,fill=white,minimum width=1.55cm,font=\sffamily\footnotesize] (lin\t) at (\x,\yL) {Linear\\[-3pt]slot $\to$ 256};
+  \draw[flow] (S\t.north) -- (lin\t.south);
+  \node[sq,fill=slotA] (a\t1) at (\x-0.75,\yT) {};
+  \node[sq,fill=slotB] (a\t2) at (\x-0.3,\yT) {};
+  \node (a\t3) at (\x+0.15,\yT) {$\cdots$};
+  \node[sq,fill=slotC] (a\t4) at (\x+0.6,\yT) {};
+  \node[sq,fill=outtok,line width=1pt] (a\t5) at (\x+1.45,\yT) {};
+  \begin{scope}[on background layer]\node[group,fit=(a\t1)(a\t5),inner sep=3pt] (tok\t) {};\end{scope}
+  \draw[flow] (lin\t.north) -- (lin\t.north |- tok\t.south);
+  \node[plus] (add\t) at (\x+1.45,\yL) {};
+  \draw[flow] (add\t.north) -- (a\t5.south);
+  \node[sq,fill=outtok,minimum size=0.4cm] (par\t) at (\x+2.35,\yL) {};
+  \node[anchor=north,font=\scriptsize,align=center,inner sep=2pt] at (par\t.south) {learned\\[-2pt][out]};
+  \draw[flow] (par\t.west) -- (add\t.east);
+  \node[bar,fill=langvec,minimum height=0.55cm] (g\t) at (\x+1.45,\yS) {};
+  \node[anchor=west,font=\large] at (g\t.east) {$\mathbf g_{\lab}$};
+  \draw[flow,langvec] (g\t.north) -- (add\t.south);
+}
+\node[font=\bfseries] at (17.0,\yT) {$\cdots$};
+\node[note,anchor=north west,text width=8.4cm] at (17.6,15.2)
+  {Every step $t$ gives $K$ slot tokens (the slots projected to 256) and one \textbf{[out]} token: a learned
+   vector plus $\mathbf g_t$, the instruction grounded in that step's slots (Fig.~5). Without language the [out]
+   token is the learned vector alone. Register tokens can be added after the [out] token
+   (\texttt{num\_register\_tokens}, 0 here).\\[3pt]
+   No positional encoding: time enters only through ALiBi in the mask, and slots have no order.};
+
+% ======================================================================= (b) the sequence and its attention
+\node[anchor=west,font=\large] at (0,9.6) {(b) one sequence of $T\,(K{+}1)$ tokens, $\times N_L$ pre-norm layers};
+\def\yR{7.1}
+\foreach \t in {0,1,2} {
+  \pgfmathsetmacro{\x}{0.8+4.0*\t}
+  \foreach \k/\f in {0/slotA,1/slotB,2/slotC} {
+    \node[sq,fill=\f,minimum size=0.48cm] (r\t\k) at (\x+0.62*\k,\yR) {};
+  }
+  \node[sq,fill=outtok,line width=1pt,minimum size=0.48cm] (r\t3) at (\x+0.62*3+0.25,\yR) {};
+  \node[font=\footnotesize,anchor=north] at ($(r\t1.south)!0.5!(r\t2.south)+(0,-0.12)$) {step \t};
+  \draw[decorate,decoration={brace,amplitude=4pt,mirror},line width=0.6pt]
+    ($(r\t0.south west)+(0,-0.55)$) -- ($(r\t3.south east)+(0,-0.55)$);
+}
+\node[font=\bfseries] at (12.4,\yR) {$\cdots$};
+% Attention of step 2's [out] token (the query): its own step's tokens and the slots of earlier steps.
+\node[anchor=south,font=\footnotesize,text=outtok] at ($(r23.north)+(0,0.05)$) {query};
+\foreach \t/\w/\o in {0/0.7/45,1/1.3/70,2/2.2/100} {
+  \foreach \k in {0,1,2} {
+    \draw[->,line width=\w pt,attn!\o!black!55,opacity=0.85] (r23.north) to[out=150,in=60,looseness=0.9] (r\t\k.north);
+  }
+}
+\foreach \t in {0,1} {
+  \draw[line width=1.4pt,red!70!black] ($(r\t3.north)+(-0.22,0.22)$) -- ($(r\t3.north)+(0.22,0.66)$);
+  \draw[line width=1.4pt,red!70!black] ($(r\t3.north)+(0.22,0.22)$) -- ($(r\t3.north)+(-0.22,0.66)$);
+}
+\node[note,anchor=north west,text width=12.6cm] at (14.3,9.3)
+  {Causal over steps: a token sees the tokens of its own and earlier steps, never later ones (so the prediction
+   at step $t$ uses only steps $\le t$, as when acting).\\[2pt]
+   \textbf{[out] tokens are hidden from other steps} (crossed): each step's prediction is built from its own [out],
+   so $\mathbf g_t$ reaches later steps only through the slots, from layer 2 on. The query also sees its own [out]
+   token (not drawn).\\[2pt]
+   \textbf{ALiBi}: scores to a key $j$ steps back are lowered by $\mathrm{slope}_h\cdot j$; the 8 heads have
+   slopes $2^{-1/2},\dots,2^{-4}$, from short to long memory (arrow width).\\[2pt]
+   Each layer: RMSNorm, masked self-attention (8 heads), residual; RMSNorm, MLP $256\to512\to256$ (SiLU),
+   residual. $N_L = 4$.};
+
+% ======================================================================= (c) the readout
+\node[anchor=west,font=\large] at (0,4.6) {(c) readout: the [out] tokens of the steps asked for};
+\def\yO{3.3}
+\foreach \t in {0,1,2} {
+  \pgfmathsetmacro{\x}{0.8+4.0*\t}
+  \foreach \k in {0,1,2} {
+    \node[sq,fill=black!6,draw=black!30,minimum size=0.48cm] at (\x+0.62*\k,\yO) {};
+  }
+  \node[sq,fill=outtok,line width=1pt,minimum size=0.48cm] (o\t) at (\x+0.62*3+0.25,\yO) {};
+  \node[blk,fill=mlp,minimum width=1.6cm,font=\sffamily\footnotesize] (mlp\t) at (\x+0.62*3+0.25,1.85) {Head MLP};
+  \draw[flow] (o\t.south) -- (mlp\t.north);
+  \node[font=\normalsize,anchor=north] (y\t) at ($(mlp\t.south)+(0,-0.25)$) {$y_{\t}$};
+  \draw[flow] (mlp\t.south) -- (y\t.north);
+}
+\node[font=\bfseries] at (12.4,\yO) {$\cdots$};
+\node[note,anchor=north west,text width=12.6cm] at (14.3,4.4)
+  {Only the [out] tokens are read; the slot tokens are discarded. Head MLP: Linear $256\to512$, RMSNorm, SiLU,
+   Linear to the output.\\[3pt]
+   \texttt{start} picks the steps: all (reward loss on real sequences), the imagined ones
+   (\texttt{start = num\_context}: reward and values in imagination), or the last (the actor in imagination).
+   \texttt{index} picks one step per row: when acting, each environment's current step of its slot history
+   (a fixed buffer of \texttt{max\_episode\_steps} steps, so one CUDA graph serves every step).};
+
+% ======================================================================= (d) which modules read the instruction
+\node[badge] (b6) at (-0.4,-0.6) {6};
+\node[anchor=west,font=\large] at ($(b6.east)+(0.15,0)$) {who reads the instruction};
+\def\ty{-1.6}
+\tikzset{th/.style={font=\sffamily\bfseries\footnotesize,anchor=west},td/.style={font=\sffamily\footnotesize,anchor=west,align=left}}
+\node[th] at (0.0,\ty) {module};
+\node[th] at (4.4,\ty) {instruction};
+\node[th] at (9.4,\ty) {input};
+\node[th] at (15.2,\ty) {output};
+\node[th] at (22.0,\ty) {trained by};
+\draw[line width=0.8pt] (0,\ty-0.3) -- (32.5,\ty-0.3);
+\foreach \r/\name/\col/\yes/\inp/\out/\loss in {
+  {1/reward predictor/reward/yes/slots of real or imagined steps/two-hot, 255 bins/NLL of the real rewards (the first step's NaN masked)},
+  {2/actor/action/yes/slots of steps $\le t$/Normal$(\tanh\mu,\ \sigma\in[0.1,1])$; eval: its mode/normalized advantage through the dynamics, entropy $3\cdot10^{-4}$},
+  {3/critic, EMA target/value/yes/imagined slots/two-hot, 255 bins/NLL of $\lambda$-returns $+\,0.1\times$NLL of the target's values; target: EMA 0.98},
+  {4/dynamics (OCVP)/black/no/slots and actions/the next slots/slot MSE $+$ image MSE of the decoded slots},
+  {5/SAVi/black/no/frames (and actions)/slots/frozen; or fine-tuned on reconstruction}} {
+  \pgfmathsetmacro{\yy}{\ty-0.75*\r}
+  \node[td,text=\col] at (0.0,\yy) {\textbf{\name}};
+  \node[td] at (4.4,\yy) {\ifnum\r<4 \textcolor{langvec}{\textbf{yes}}: own encoder + grounding\else \textcolor{black!55}{no}\fi};
+  \node[td] at (9.4,\yy) {\inp};
+  \node[td] at (15.2,\yy) {\out};
+  \node[td] at (22.0,\yy) {\loss};
+}
+\draw[line width=0.5pt,black!40] (0,\ty-0.75*3-0.375) -- (32.5,\ty-0.75*3-0.375);
+\node[note,anchor=north west,text width=32cm] at (0,\ty-0.75*5-0.45)
+  {The three heads share nothing: each has its own Instruction Encoder, Grounding, Slot Aggregation Transformer
+   and MLP. The world model predicts how the scene moves without the text; only what counts as good (reward,
+   value) and what to do (actor) depend on the instruction.};
+\end{tikzpicture}
+\end{document}

@@ -74,5 +74,6 @@ out.append(r"""\node[note,anchor=north west,text width=7.4cm] at (%.2f,%.2f) {%%
   slots (the learned [out] token plus $\mathbf g_t$). The slots of step $t$ also see it, so from the second layer on,
   $\mathbf g_{t'}$ of earlier steps can reach later [out] tokens through those slots.};"""
            % (lx, -2.6))
+out.append(r"\node[badge] at (-2.55,1.65) {5};")
 out.append(r"\end{tikzpicture}" "\n" r"\end{document}")
 open("fig4_attention_mask.tex", "w").write("\n".join(out) + "\n")

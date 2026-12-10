@@ -59,3 +59,6 @@
     \node[bar,fill=slotC] (#1c) at (0.51,0) {};
     \begin{scope}[on background layer]\node[group,fit=(#1a)(#1c),inner sep=3pt] (#1) {};\end{scope}
   \end{scope}}
+
+% A numbered badge that matches the numbered items of the architecture description (README).
+\tikzset{badge/.style={circle,fill=black!85,text=white,font=\sffamily\bfseries\large,inner sep=0pt,minimum size=0.62cm}}

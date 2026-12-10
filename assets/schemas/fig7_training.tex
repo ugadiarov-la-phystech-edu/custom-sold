@@ -1,0 +1,156 @@
+\documentclass[tikz,border=8pt]{standalone}
+\input{style}
+\begin{document}
+\begin{tikzpicture}[branch/.style={circle,fill=black,inner sep=0pt,minimum size=4.5pt},
+  lbox/.style={blk,minimum height=1.25cm,text width=#1,align=center},lbox/.default=4.2cm,
+  loss/.style={blk,fill=white,line width=1.1pt,draw=black,minimum height=1.0cm,align=center},
+  txt/.style={langvec,line width=0.9pt,->}]
+% ======================================================================= title
+\node[anchor=west,font=\LARGE] at (-0.4,17.3) {Training and acting with a static instruction};
+\node[anchor=west,note,font=\normalsize] at (-0.4,16.55)
+  {\texttt{sold/train\_sold.py}: \texttt{training\_step}, \texttt{imagine\_ahead}, \texttt{select\_action}.
+   Purple: where the instruction ids $\mathbf c$ go. Each of the four models has its own Adam optimizer.};
+
+% ======================================================================= (a) one training step
+\node[anchor=west,font=\large] at (-0.4,15.5) {(a) one update on a replay batch};
+\node[blk,fill=inset,minimum width=3.6cm,align=left,anchor=north west,font=\sffamily\footnotesize] (batch) at (-0.4,14.9)
+  {\normalsize\textbf{replay batch}\\[2pt]
+   8 sequences of 18 steps\\
+   (3 context + 15 imagined),\\
+   each within one episode:\\[3pt]
+   frames $\mathbf X_{0:17}$\\
+   actions $\mathbf a_{0:17}$\\
+   rewards $r_{0:17}$ ($r_0$ = NaN)\\
+   \textcolor{langvec}{ids $\mathbf c$ at every step;}\\
+   \textcolor{langvec}{the first step's is used}};
+\node[encoderup=1.6cm,fill=parse,minimum height=0.95cm] (savi) at (5.4,12.6) {SAVi};
+\draw[flow,rounded corners=4pt] (batch.east |- savi) -- (savi.west);
+\node[note,anchor=south,align=center] at (5.4,13.1) {all 18 frames};
+\slotset{S}{(8.4,12.6)}
+\node[anchor=south,font=\Large] at (S.north) {$\mathbf S_{0:17}$};
+\node[note,anchor=north,align=center] at (S.south) {detached};
+\draw[flow] (savi.east) -- (S.west);
+% SAVi fine-tuning (optional).
+\node[loss,draw=parse!60!black,text width=8.6cm,font=\sffamily\footnotesize,minimum height=0.6cm] (lae) at (6.4,10.55)
+  {SAVi reconstruction loss: only with \texttt{finetune\_autoencoder} (lr $3\cdot10^{-5}$, warm-up)};
+\draw[flow,dashed] (5.4,12.13) -- (5.4,10.85);
+% The losses on real sequences.
+\coordinate (bus) at (10.2,12.6);
+\draw[line width=0.9pt] (S.east) -- (bus);
+\node[lbox=4.4cm,fill=predict] (dyn) at (13.4,15.0)
+  {\textbf{dynamics (OCVP)}\\[-1pt]\footnotesize from $\mathbf S_{0:2}$ and the actions, predicts $\hat{\mathbf S}_{3:17}$};
+\node[loss,text width=4.6cm,font=\sffamily\footnotesize] (ldyn) at (19.2,15.0)
+  {slot MSE $+$ image MSE\\[-1pt](the predicted slots decoded by SAVi)};
+\node[lbox=4.4cm,fill=predict] (rew) at (13.4,12.6)
+  {\textbf{\textcolor{reward}{reward predictor}}\\[-1pt]\footnotesize every step of $\mathbf S_{0:17}$, with $\mathbf c$};
+\node[loss,text width=4.6cm,font=\sffamily\footnotesize] (lrew) at (19.2,12.6)
+  {two-hot NLL of $r_{1:17}$\\[-1pt](the first step's NaN reward masked)};
+\node[blk,fill=white,minimum width=4.4cm,font=\sffamily\footnotesize,minimum height=0.9cm] (ema) at (19.2,10.6)
+  {critic target $\leftarrow$ EMA of the critic (0.98)};
+\draw[flow,rounded corners=4pt] (bus) |- (dyn.west);
+\draw[flow] (bus) -- (rew.west);
+\draw[flow] (dyn.east) -- (ldyn.west);
+\draw[flow] (rew.east) -- (lrew.west);
+\node[branch] at (bus) {};
+% The instruction ids, from the batch.
+\coordinate (cpath) at (10.7,11.55);
+\draw[line width=0.9pt,langvec,rounded corners=4pt] (batch.east |- 0,11.55) -- (cpath);
+\draw[txt,rounded corners=4pt] (cpath) -- (10.7,12.3) -- ($(rew.west)+(0,-0.3)$);
+\node[anchor=north,font=\normalsize,text=langvec] at (3.6,11.55) {$\mathbf c$};
+\node[note,anchor=north west,text width=6.2cm] at (21.8,15.6)
+  {in this order, each followed by its own optimizer step:\\
+   1.\ SAVi (optional)\quad 2.\ dynamics\\
+   3.\ reward\quad 4.\ critic target\\
+   5.\ imagination $\to$ 6.\ actor\quad 7.\ critic};
+\node[note,anchor=north] at (dyn.south) {no text};
+
+% ======================================================================= imagination
+\node[anchor=west,font=\large] at (-0.4,9.75) {(b) imagination: 15 steps from the first 3 real ones, with the sequence's $\mathbf c$};
+\def\yI{6.4}
+% Context slots (real) and imagined ones.
+\foreach \k/\lab in {0/0,1/1,2/2} {
+  \node[bar,fill=slotA!80!black!20,minimum height=0.9cm,minimum width=0.42cm] (ctx\k) at (0.4+0.6*\k,\yI) {};
+  \node[font=\scriptsize,anchor=north] at (ctx\k.south) {$\mathbf S_{\lab}$};
+}
+\begin{scope}[on background layer]\node[group,fit=(ctx0)(ctx2),inner sep=3pt] (ctx) {};\end{scope}
+\node[anchor=south,font=\footnotesize,align=center] at (ctx.north) {real context};
+\foreach \k/\lab in {0/3,1/4,2/5} {
+  \pgfmathsetmacro{\xx}{5.6+4.1*\k}
+  \node[blk,fill=white,minimum width=1.4cm,minimum height=0.8cm,font=\sffamily\footnotesize] (act\k) at (\xx-1.75,\yI+1.55)
+    {\textcolor{action}{\textbf{actor}}};
+  \node[font=\footnotesize] (a\k) at (\xx-1.75,\yI+0.4) {$\mathbf a_{\the\numexpr\lab-1\relax}\!\sim\!\pi$};
+  \node[blk,fill=predict,minimum width=1.4cm,minimum height=0.8cm,font=\sffamily\footnotesize] (oc\k) at (\xx-0.3,\yI) {OCVP};
+  \node[bar,fill=slotB!70,minimum height=0.9cm,minimum width=0.42cm] (im\k) at (\xx+1.15,\yI) {};
+  \node[font=\scriptsize,anchor=north] at (im\k.south) {$\hat{\mathbf S}_{\lab}$};
+  \draw[flow] (act\k.south) -- (a\k.north);
+  \draw[flow] (a\k.south) |- (oc\k.west);
+  \draw[flow] (oc\k.east) -- (im\k.west);
+}
+\draw[flow,rounded corners=4pt] (ctx.east) -- ++(0.35,0) |- (act0.west);
+\draw[flow,rounded corners=4pt] (ctx.east) -- (oc0.west |- 0,\yI-0.25) ;
+\foreach \k/\n in {0/1,1/2} {
+  \draw[flow,rounded corners=4pt] (im\k.north) |- (act\n.west);
+  \draw[flow,rounded corners=4pt] (im\k.east) -- ($(oc\n.west)+(0,-0.25)$);
+}
+\node[font=\bfseries] (dots) at (17.6,\yI) {$\cdots$};
+\draw[flow] (im2.east) -- (dots.west);
+\node[bar,fill=slotB!70,minimum height=0.9cm,minimum width=0.42cm] (im14) at (18.5,\yI) {};
+\node[font=\scriptsize,anchor=north] at (im14.south) {$\hat{\mathbf S}_{17}$};
+% The instruction into every actor.
+\draw[line width=0.9pt,langvec] (2.3,\yI+2.6) -- (12.85,\yI+2.6);
+\node[anchor=east,text=langvec] at (2.3,\yI+2.6) {$\mathbf c$};
+\foreach \k in {0,1,2} {
+  \node[circle,fill=langvec,inner sep=0pt,minimum size=4.5pt] at ($(act\k.north)+(0,0.58)$) {};
+  \draw[txt] ($(act\k.north)+(0,0.58)$) -- (act\k.north);
+}
+\node[note,anchor=north west,text width=6.0cm] at (0.0,5.2)
+  {The actor reads all slots so far (real and imagined) and the [out] token of the last step;
+   its action is sampled with the reparameterization trick, so the returns' gradients reach it through OCVP.};
+% Scoring the imagined steps.
+\node[blk,fill=predict,minimum width=5.4cm,font=\sffamily\footnotesize,align=center,minimum height=1.25cm] (score) at (23.0,7.6)
+  {\textcolor{reward}{\textbf{reward predictor}} $\to \hat r_{3:17}$\\[-1pt]
+   \textcolor{value}{\textbf{critic}} $\to v_{3:17}$ \quad (both frozen here)\\[-1pt]
+   critic target $\to v^{\mathrm{targ}}$ \quad (on detached slots)};
+\draw[flow,rounded corners=4pt] (im14.east) -- (19.4,\yI) |- (score.west);
+\draw[txt,rounded corners=4pt] (12.85,\yI+2.6) -- (19.8,\yI+2.6) -- (19.8,7.9) -- ($(score.west)+(0,0.3)$);
+\node[blk,fill=white,minimum width=5.4cm,font=\sffamily\footnotesize,minimum height=0.9cm] (lam) at (23.0,5.7)
+  {$\lambda$-returns \;($\gamma = 0.96,\ \lambda = 0.95$)};
+\draw[flow] (score.south) -- (lam.north);
+\node[loss,text width=5.6cm,font=\sffamily\footnotesize] (lact) at (20.6,3.4)
+  {\textcolor{action}{\textbf{actor loss}}: $-$(normalized $\lambda$-return\\[-1pt]$-$ normalized $v^{\mathrm{targ}}$), discounted;\\[-1pt]
+   $-\,3\cdot10^{-4}\times$ entropy};
+\node[loss,text width=5.0cm,font=\sffamily\footnotesize] (lcrit) at (26.9,3.4)
+  {\textcolor{value}{\textbf{critic loss}}: NLL of the $\lambda$-returns\\[-1pt]$+\,0.1\times$NLL of $v^{\mathrm{targ}}$
+   (detached slots)};
+\draw[flow] (lam.south) -- ++(0,-0.45) -| (lact.north);
+\draw[flow] (lam.south) -- ++(0,-0.45) -| (lcrit.north);
+\node[note,anchor=north west,text width=11.2cm] at (19.2,2.4)
+  {Returns are normalized by running percentiles of the $\lambda$-returns. The reward predictor and critic score
+   the imagined steps with the same $\mathbf c$ the actor acted on: one instruction per imagined sequence.};
+
+% ======================================================================= (c) acting
+\node[anchor=west,font=\large] at (-0.4,0.6) {(c) acting: 12 environments, each in its own process};
+\def\yA{-2.0}
+\node[blk,fill=inset,minimum width=3.2cm,minimum height=2.1cm,align=center] (env) at (1.3,\yA)
+  {\textbf{environment} $e$\\[-1pt]\footnotesize \texttt{StaticInstruction}:\\[-2pt]\footnotesize new $\mathbf c^e$ at each reset};
+\node[encoderup=1.5cm,fill=parse,minimum height=0.85cm] (savi2) at (5.5,\yA) {SAVi};
+\node[note,anchor=north,align=center] at (5.5,\yA-0.55) {one step, from\\the last slots};
+\draw[flow] (env.east) -- node[above,font=\footnotesize]{$\mathbf X_t$} (savi2.west);
+\node[blk,fill=white,minimum width=3.4cm,minimum height=1.25cm,font=\sffamily\footnotesize,align=center] (hist) at (9.6,\yA)
+  {slot history of $e$\\[-1pt]$50$ steps (\texttt{max\_episode\_steps});\\[-1pt]zeroed when $e$ restarts};
+\draw[flow] (savi2.east) -- (hist.west);
+\node[blk,fill=white,minimum width=3.0cm,minimum height=1.25cm,font=\sffamily\footnotesize,align=center] (actor) at (14.0,\yA)
+  {\textcolor{action}{\textbf{actor}} at $e$'s step $t$\\[-1pt](\texttt{index}), with $\mathbf c^e$};
+\draw[flow] (hist.east) -- (actor.west);
+\draw[txt,rounded corners=4pt] (env.north) -- ++(0,0.5) -| node[pos=0.25,above,font=\normalsize]{$\mathbf c^e$} (actor.north);
+\node[blk,fill=white,minimum width=3.6cm,minimum height=1.25cm,font=\sffamily\footnotesize,align=center] (sel) at (18.4,\yA)
+  {train: sample; eval: mode;\\[-1pt]clamped to the bounds\\[-1pt](random for the first 250\\[-1pt]environment steps)};
+\draw[flow] (actor.east) -- (sel.west);
+\draw[flow,rounded corners=4pt] (sel.south) -- ++(0,-0.75) -| node[pos=0.25,below,font=\footnotesize]{$\mathbf a_t$} (env.south);
+\node[blk,fill=inset,minimum width=4.6cm,minimum height=1.25cm,font=\sffamily\footnotesize,align=center] (rb) at (24.4,\yA)
+  {\textbf{replay buffer}: $e$'s episode\\[-1pt]($\mathbf X_t, \mathbf a_t, r_t$, \textcolor{langvec}{$\mathbf c^e$}) is stored when it\\[-1pt]ends (if at least 18 steps)};
+\draw[flow,dashed,rounded corners=4pt] (env.south west) ++(0.4,0) -- ++(0,-1.35) -| node[pos=0.25,below,font=\footnotesize]{each step of $e$} (rb.south);
+\node[note,anchor=north west,text width=5.6cm] at (27.1,-1.3)
+  {The 12 environments step together but end and restart on their own (Fig.~8); 2 updates (a) per 25 environment steps, counted over all 12.};
+\end{tikzpicture}
+\end{document}

@@ -83,5 +83,6 @@ out.append(r"""\node[note,anchor=north west,text width=%.2fcm] at (%.2f,%.2f) {%
   \texttt{r}), so these instructions have 4 to 8 ids. Every step stored in the replay buffer carries its episode's ids;
   with several environments, each restarts on its own and gets its own instruction.};"""
            % (x_ids + L * cw - x_t + 0.6, x_t - 0.6, y_end + 0.1))
+out.append(r"\node[badge] at (%.2f,1.3) {2};" % (x_t - 1.3))
 out.append(r"\end{tikzpicture}" "\n" r"\end{document}")
 open("fig2_static_instruction.tex", "w").write("\n".join(out) + "\n")
