@@ -167,7 +167,8 @@ def test_cuda_graphs_with_autocast_train_like_eager_autocast(finetune):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_fit_with_cuda_graphs_and_autocast_logs_metrics_and_figures(tmp_path, monkeypatch):
     monkeypatch.setattr(torch._inductor.config, "fallback_random", False)  # As in training.
-    sold = make_tiny_sold(fakes.FakeBatchEnv(2), max_steps=30, save_replay_buffer=False)
+    # Synchronous rounds: four of them (tests/unit/test_async_updates.py covers CUDA graphs with async_updates).
+    sold = make_tiny_sold(fakes.FakeBatchEnv(2), max_steps=30, save_replay_buffer=False, async_updates=False)
     logger = fit_sold(
         sold, tmp_path, device="cuda", compile_mode="reduce-overhead", autocast_dtype="bfloat16", autocast_stages=STAGES
     )

@@ -189,7 +189,8 @@ def tiny_sold_training():
     torch.manual_seed(0)
     env = make_fake_env()
     env.action_space.seed(0)  # Seed-phase actions come from gym's own generator.
-    sold = make_tiny_sold(env, finetune_autoencoder=True, max_steps=20)
+    # The synchronous rounds the references were recorded with (async_updates runs each update a step later).
+    sold = make_tiny_sold(env, finetune_autoencoder=True, max_steps=20, async_updates=False)
     with tempfile.TemporaryDirectory() as tmp_dir:
         fit_sold(sold, Path(tmp_dir))
     names = ["autoencoder", "dynamics_predictor", "reward_predictor", "actor", "critic", "critic_target"]

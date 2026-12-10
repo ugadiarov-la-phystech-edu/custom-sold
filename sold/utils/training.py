@@ -158,7 +158,7 @@ class OnlineModule(nn.Module, ABC):
         self.async_updates = async_updates
         self.owed_updates = 0  # Updates earned by the steps collected but not run yet (async_updates).
         self.updating_while_collecting = False  # In collect_while_updating: collect_step runs and earns updates.
-        self.round_outputs: dict[str, Any] | None = None  # The last update's losses (copies), for the round's log.
+        self.round_metrics: dict[str, Any] | None = None  # The last update's losses and gradient norms (async_updates).
         self.hparams: dict[str, Any] = {}  # Constructor arguments, saved in checkpoints to rebuild the module.
 
         self.register_buffer("last_action", self._nan_actions(), persistent=False)  # (num_envs, action_dim)
@@ -265,7 +265,7 @@ class OnlineModule(nn.Module, ABC):
             self.autocast_stages(autocast_dtype, autocast_stages)
         self.runner.abandon_step()  # A step left in flight by an error in an earlier fit.
         self.runner.done[:] = True  # Start with new episodes.
-        self.owed_updates, self.round_outputs = 0, None
+        self.owed_updates, self.round_metrics = 0, None
         # Statistics of earlier fits' episodes are not this run's (nor are they in checkpoints).
         self.finished_returns, self.finished_last_step_successes, self.finished_mean_successes = [], [], []
         self.episode_successes = {}
@@ -304,23 +304,20 @@ class OnlineModule(nn.Module, ABC):
         return collected
 
     def run_owed_updates(self) -> None:
-        """Run the updates earned but not run yet (with async_updates), keeping copies of the last one's losses for the
-        round's log: the outputs themselves may be CUDA-graph memory that later replays (action selection, other
-        updates) overwrite before the round ends, and they would hold the update's frames and slots meanwhile."""
+        """Run the updates earned but not run yet (with async_updates), measuring the last one's losses and gradient
+        norms for the round's log right away: its outputs and gradients may be CUDA-graph memory that later replays
+        (action selection, other updates) overwrite before the round ends, and the outputs would hold the update's
+        frames and slots meanwhile."""
         if self.owed_updates:
             num_updates, self.owed_updates = self.owed_updates, 0
             if (outputs := self.run_updates(num_updates)) is not None:
-                self.round_outputs = {
-                    key: value.detach().clone() if isinstance(value, torch.Tensor) else value
-                    for key, value in outputs.items()
-                    if key.endswith("_loss")
-                }
+                self.round_metrics = self.update_metrics(outputs)
 
     def log_owed_round(self) -> None:
         """Log the round of the updates run since the last log (with async_updates), if any."""
-        if self.round_outputs is not None:
-            outputs, self.round_outputs = self.round_outputs, None
-            self.log_round(outputs)
+        if self.round_metrics is not None:
+            metrics, self.round_metrics = self.round_metrics, None
+            self.log_round(metrics)
 
     @torch.no_grad()
     def collect(self, num_steps: int) -> int:
@@ -435,7 +432,7 @@ class OnlineModule(nn.Module, ABC):
     def update(self, num_updates: int | None = None) -> None:
         """A round of gradient updates on replay-buffer batches (num_updates of them), then the round's metrics."""
         if (outputs := self.run_updates(self.num_updates if num_updates is None else num_updates)) is not None:
-            self.log_round(outputs)
+            self.log_round(self.update_metrics(outputs))
 
     def run_updates(self, num_updates: int) -> dict[str, Any] | None:
         """num_updates gradient updates on replay-buffer batches (fewer while it holds no sequence); returns the last
@@ -554,11 +551,21 @@ class OnlineModule(nn.Module, ABC):
         grads = [param.grad.detach().flatten() for param in model.parameters() if param.grad is not None]
         return torch.cat(grads).norm()
 
-    def log_round(self, outputs: dict[str, Any]) -> None:
-        """Write a round's metrics: the last update's losses and gradient norms, timings and peak GPU memory."""
+    def update_metrics(self, outputs: dict[str, Any]) -> dict[str, Any]:
+        """An update's losses (copies) and gradient norms, measured right after it (training_step's outputs): later
+        CUDA-graph replays may overwrite both."""
+        with self.measure_gpu("learn/update_metrics"):
+            metrics = {
+                "train/" + key: value.detach().clone() if isinstance(value, torch.Tensor) else value
+                for key, value in outputs.items()
+                if key.endswith("_loss")
+            }
+            return metrics | {f"gradients/{name}": self.gradient_norm(name) for name in self.GRADIENT_NORMS}
+
+    def log_round(self, update_metrics: dict[str, Any]) -> None:
+        """Write a round's metrics: its last update's (update_metrics), learning rates, timings and peak GPU memory."""
         with self.measure_gpu("learn/logging"):
-            metrics = {"train/" + key: value for key, value in outputs.items() if key.endswith("_loss")}
-            metrics |= {f"gradients/{name}": self.gradient_norm(name) for name in self.GRADIENT_NORMS}
+            metrics = dict(update_metrics)
             metrics |= {f"learning_rate/{name}": rate for name, rate in self.learning_rates.items()}
             metrics["train/updates_this_run"] = self.num_updates_this_run
         on_gpu = self.device.type == "cuda"

@@ -201,7 +201,8 @@ def test_fit_with_cuda_graphs_logs_metrics_and_figures(tmp_path, monkeypatch):
     # Inductor's own random numbers, as in training: the eager normal(mean, std) checks std on the host, which a CUDA
     # graph cannot record.
     monkeypatch.setattr(torch._inductor.config, "fallback_random", False)
-    sold = make_tiny_sold(fakes.FakeBatchEnv(2), max_steps=30, save_replay_buffer=False)  # Action selection too.
+    # Synchronous rounds: four of them (tests/unit/test_async_updates.py covers CUDA graphs with async_updates).
+    sold = make_tiny_sold(fakes.FakeBatchEnv(2), max_steps=30, save_replay_buffer=False, async_updates=False)
     logger = fit_sold(sold, tmp_path, device="cuda", compile_mode="reduce-overhead")
     records = read_metrics(logger.log_dir)
     losses = [record["train/actor_loss"] for record in records if "train/actor_loss" in record]

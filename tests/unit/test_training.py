@@ -256,7 +256,9 @@ def test_log_round_writes_losses_gradient_norms_and_timings(tiny_sold):
         param = next(getattr(tiny_sold, name).parameters())
         param.grad = torch.full_like(param, 3.0)
         expected_norms[f"gradients/{name}"] = 3.0 * np.sqrt(param.numel())
-    tiny_sold.log_round({"actor_loss": torch.tensor(0.5), "predicted_rewards": torch.zeros(1)})
+    tiny_sold.log_round(
+        tiny_sold.update_metrics({"actor_loss": torch.tensor(0.5), "predicted_rewards": torch.zeros(1)})
+    )
     (metrics,), kwargs = logger.log_metrics.call_args
     assert kwargs == {"step": 30}
     assert metrics["train/actor_loss"] == 0.5 and "train/predicted_rewards" not in metrics
@@ -272,7 +274,7 @@ def test_log_round_without_profiling_writes_no_timings(tiny_sold):
     tiny_sold.timings.enabled = False
     tiny_sold.GRADIENT_NORMS = ()
     tiny_sold.num_updates_this_run = 7
-    tiny_sold.log_round({"critic_loss": torch.tensor(1.0)})
+    tiny_sold.log_round(tiny_sold.update_metrics({"critic_loss": torch.tensor(1.0)}))
     assert logger.log_metrics.call_args.args[0] == {"train/critic_loss": torch.tensor(1.0), "train/updates_this_run": 7}
 
 

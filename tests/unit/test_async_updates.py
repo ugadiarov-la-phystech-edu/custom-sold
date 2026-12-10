@@ -194,11 +194,40 @@ def test_async_rounds_log_the_losses_of_their_last_update_as_it_returned_them(tm
     module.run_updates = recording_run_updates
     log_round = module.log_round
     logged = []
-    module.log_round = lambda outputs: logged.append(dict(outputs)) or log_round(outputs)
+    module.log_round = lambda metrics: logged.append(dict(metrics)) or log_round(metrics)
     fit_sold(module, tmp_path)
-    assert len(logged) >= 3 and all(set(outputs) == {"net_loss"} for outputs in logged)
-    assert {outputs["net_loss"].item() for outputs in logged} <= set(losses)
-    assert len({outputs["net_loss"].item() for outputs in logged}) == len(logged)  # Not one overwritten tensor.
+    assert len(logged) >= 3 and all(set(metrics) == {"train/net_loss", "gradients/net"} for metrics in logged)
+    assert {metrics["train/net_loss"].item() for metrics in logged} <= set(losses)
+    assert len({metrics["train/net_loss"].item() for metrics in logged}) == len(logged)  # Not one overwritten tensor.
+
+
+class GradientOverwritingModule(CountingModule):
+    """A CountingModule whose action selection overwrites the gradients in place, as a CUDA-graph replay of action
+    selection or of a later update overwrites the memory of the gradients an earlier graph replay produced."""
+
+    def training_step(self, batch, visualize=False):
+        outputs = super().training_step(batch, visualize)
+        self.updates[-1]["grad_norm"] = torch.cat([p.grad.flatten() for p in self.net.parameters()]).norm().item()
+        return outputs
+
+    def select_action(self, obs, is_first=False, mode="train", instruction=None):
+        for param in self.net.parameters():
+            if param.grad is not None:
+                param.grad.fill_(float("nan"))
+        return super().select_action(obs, is_first, mode, instruction)
+
+
+@pytest.mark.parametrize("async_updates", [False, True])
+def test_rounds_log_the_gradient_norms_of_their_last_update(tmp_path, async_updates):
+    """Measured when the update ran, not when the round is logged: with async_updates action selection and other
+    updates replay their CUDA graphs in between."""
+    module = GradientOverwritingModule(fakes.FakeBatchEnv(2, episode_lengths=[4, 7]), async_updates=async_updates)
+    logger = fit_sold(module, tmp_path)
+    rounds = [record for record in read_metrics(logger.log_dir) if "gradients/net" in record]
+    assert len(rounds) >= 3
+    for record in rounds:
+        last_update = module.updates[int(record["train/updates_this_run"]) - 1]
+        assert record["gradients/net"] == pytest.approx(last_update["grad_norm"])
 
 
 def test_async_updates_without_profiling(tmp_path):
@@ -319,13 +348,31 @@ def test_async_updates_mark_cuda_graph_steps(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
-def test_async_updates_with_cuda_graphs(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "update_freq, max_steps, autocast_dtype", [(5, 30, None), (10, 60, None), (10, 60, "bfloat16")]
+)
+def test_async_updates_with_cuda_graphs(tmp_path, monkeypatch, update_freq, max_steps, autocast_dtype):
     """Action selection and the updates replay their CUDA graphs interleaved: each step's actions are copied out before
-    the updates run, and each round logs its own losses."""
+    the updates run, and each round logs its own losses and gradient norms. With update_freq 10 (2 environments) some
+    rounds end with steps that earned no update, so action selection replays after the round's last update and
+    before its log, overwriting that update's gradients (CUDA-graph memory). bfloat16: as configs/train_sold.yaml
+    trains (all stages under autocast), with the figures of the visualizing update after an evaluation."""
     monkeypatch.setattr(torch._inductor.config, "fallback_random", False)
-    sold = make_tiny_sold(fakes.FakeBatchEnv(2), max_steps=30, save_replay_buffer=False, async_updates=True)
-    logger = fit_sold(sold, tmp_path, device="cuda", compile_mode="reduce-overhead")
-    losses = [record["train/actor_loss"] for record in read_metrics(logger.log_dir) if "train/actor_loss" in record]
+    sold = make_tiny_sold(
+        fakes.FakeBatchEnv(2),
+        max_steps=max_steps,
+        update_freq=update_freq,
+        save_replay_buffer=False,
+        async_updates=True,
+    )
+    logger = fit_sold(sold, tmp_path, device="cuda", compile_mode="reduce-overhead", autocast_dtype=autocast_dtype)
+    rounds = [record for record in read_metrics(logger.log_dir) if "train/actor_loss" in record]
+    losses = [record["train/actor_loss"] for record in rounds]
     assert len(losses) >= 3 and len(set(losses)) == len(losses)
+    for name in sold.GRADIENT_NORMS:
+        assert all(record[f"gradients/{name}"] > 0 for record in rounds)
+    assert {"timing/learn/update_metrics_ms", "timing/learn/logging_ms"} <= set().union(*rounds)
+    if max_steps > 40:  # Figures of the update after the second evaluation (eval_freq 20).
+        assert list(Path(logger.log_dir).glob("**/latent_imagination-step=*.png"))
     stored = sold.replay_buffer.sample(torch.Generator().manual_seed(0))["action"]
     assert torch.isfinite(stored[:, 1:]).all()  # Actions after the first step: real ones, not NaN or overwritten.
