@@ -1,0 +1,8 @@
+# stack_onto1_fixed with the Shaped reward (multi-object-fetch-with-text branch stack-shaped-reward): reaching the block
+# pays up to 0.15, grasping it 0.25 plus up to 0.35 for lifting it, carrying it to the base and lowering it onto the
+# base's centre, releasing it on the base 0.9 and the block placed 1.0.
+defaults:
+  - stack_onto1_fixed
+  - _self_
+
+name: StackOnto1Fixed_0to4Distractors_Shaped-v1

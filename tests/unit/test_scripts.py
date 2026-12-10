@@ -249,6 +249,21 @@ def test_static_instruction_presets(preset, name, experiment, max_length):
     assert learned.model.language.embeddings == "learned"
 
 
+def test_stack_shaped_preset_is_the_staged_one_with_the_shaped_reward_and_2_grounding_layers():
+    with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
+        shaped = compose("train_sold", overrides=["preset=stack_onto1_fixed_shaped_s5a"])
+        staged = compose(
+            "train_sold",
+            overrides=[
+                "preset=stack_onto1_fixed_s5a",
+                "experiment=stack_onto1_fixed_shaped_4layers_savi8_s5a_ground2",
+                "model.env.name=StackOnto1Fixed_0to4Distractors_Shaped-v1",
+                "model.language.grounding_layers=2",
+            ],
+        )
+    assert shaped == staged
+
+
 @pytest.mark.parametrize(
     "preset, overrides",
     [

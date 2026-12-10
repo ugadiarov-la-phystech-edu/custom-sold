@@ -1,0 +1,14 @@
+# @package _global_
+# stack_onto1_fixed_s5a with the Shaped reward instead of the Staged one (needs multi-object-fetch-with-text branch
+# stack-shaped-reward) and 2 grounding layers: the words attend over the slots twice, to tell the block to move from
+# the base block. The PushRed SAVi stays frozen; fine-tune it with model.finetune_autoencoder=True
+# model.optimization.autoencoder.learning_rate=0.00003 (clip 0.05 is the default) under another experiment name.
+defaults:
+  - stack_onto1_fixed_s5a
+  - override /environment@model.env: stack_onto1_fixed_shaped
+
+experiment: stack_onto1_fixed_shaped_4layers_savi8_s5a_ground2
+
+model:
+  language:
+    grounding_layers: 2
