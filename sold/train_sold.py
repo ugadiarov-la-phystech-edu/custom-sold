@@ -112,6 +112,7 @@ class SOLDModule(OnlineModule):
         critic_regularization_weight: float = 0.1,
         profile: bool = True,
         keep_last_checkpoint_only: bool = False,
+        async_updates: bool = True,
         optimization: Mapping[str, Mapping[str, float]] | None = None,  # Or flat legacy_hparams (old checkpoints).
         language: Mapping[str, Any] | None = None,
         **legacy_hparams: Any,
@@ -148,6 +149,7 @@ class SOLDModule(OnlineModule):
             save_replay_buffer,
             profile,
             keep_last_checkpoint_only,
+            async_updates,
         )
         self.hparams = hparams
 

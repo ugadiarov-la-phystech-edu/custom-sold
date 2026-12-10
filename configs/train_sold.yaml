@@ -42,6 +42,9 @@ model:
   # the checkpoint.
   keep_last_checkpoint_only: True  # Delete the run's earlier checkpoints whenever a new one is saved.
   save_replay_buffer: False
+  # Run the updates while the environments step (in their processes) instead of after each round of update_freq
+  # steps: the same updates per env step, each one step after the steps that earned it (README). False: rounds.
+  async_updates: True
 
   optimization:  # Per model: Adam learning rate and gradient-norm clip; with warmup, the learning rate ramps up
     # linearly from 0 over the first warmup_updates updates of a run, fresh or resumed.

@@ -271,8 +271,9 @@ def test_log_round_without_profiling_writes_no_timings(tiny_sold):
     logger = _with_fake_logger(tiny_sold)
     tiny_sold.timings.enabled = False
     tiny_sold.GRADIENT_NORMS = ()
+    tiny_sold.num_updates_this_run = 7
     tiny_sold.log_round({"critic_loss": torch.tensor(1.0)})
-    assert logger.log_metrics.call_args.args[0] == {"train/critic_loss": torch.tensor(1.0)}
+    assert logger.log_metrics.call_args.args[0] == {"train/critic_loss": torch.tensor(1.0), "train/updates_this_run": 7}
 
 
 def test_log_round_on_a_gpu_drains_it_and_logs_peak_memory(tiny_sold, monkeypatch):

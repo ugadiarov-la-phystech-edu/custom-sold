@@ -121,6 +121,7 @@ class OnlineModule(nn.Module, ABC):
         save_replay_buffer: bool,
         profile: bool = True,
         keep_last_checkpoint_only: bool = False,
+        async_updates: bool = True,
     ) -> None:
         """
         Args:
@@ -137,6 +138,8 @@ class OnlineModule(nn.Module, ABC):
             save_replay_buffer (bool): Copy the replay buffer's files next to each checkpoint (see restore).
             profile (bool): Log section durations as timing/*_ms.
             keep_last_checkpoint_only (bool): Delete the run's earlier checkpoints whenever a new one is saved.
+            async_updates (bool): Run the updates while the environments step (collect_while_updating) instead of
+                after each round of update_freq steps; the updates per environment step stay the same.
         """
         super().__init__()
         self.env = env if hasattr(env, "num_envs") else SingleEnv(env)  # A batch of environments (sold.envs.vector).
@@ -152,6 +155,10 @@ class OnlineModule(nn.Module, ABC):
         self.buffer_capacity = buffer_capacity
         self.save_replay_buffer = save_replay_buffer
         self.keep_last_checkpoint_only = keep_last_checkpoint_only
+        self.async_updates = async_updates
+        self.owed_updates = 0  # Updates earned by the steps collected but not run yet (async_updates).
+        self.updating_while_collecting = False  # In collect_while_updating: collect_step runs and earns updates.
+        self.round_outputs: dict[str, Any] | None = None  # The last update's losses (copies), for the round's log.
         self.hparams: dict[str, Any] = {}  # Constructor arguments, saved in checkpoints to rebuild the module.
 
         self.register_buffer("last_action", self._nan_actions(), persistent=False)  # (num_envs, action_dim)
@@ -256,7 +263,9 @@ class OnlineModule(nn.Module, ABC):
             self.compile_stages(compile_mode, compile_stages)
         if autocast_dtype is not None:
             self.autocast_stages(autocast_dtype, autocast_stages)
+        self.runner.abandon_step()  # A step left in flight by an error in an earlier fit.
         self.runner.done[:] = True  # Start with new episodes.
+        self.owed_updates, self.round_outputs = 0, None
         # Statistics of earlier fits' episodes are not this run's (nor are they in checkpoints).
         self.finished_returns, self.finished_last_step_successes, self.finished_mean_successes = [], [], []
         self.episode_successes = {}
@@ -268,13 +277,50 @@ class OnlineModule(nn.Module, ABC):
                 self.update()
             self.collect(self.num_seed if self.num_steps == 0 and self.num_seed > 0 else self.update_freq)
             while self.num_steps < self.max_steps:
-                self.update(self.update_count(self.collect(self.update_freq)))
+                if self.async_updates:
+                    self.collect_while_updating(self.update_freq)
+                else:
+                    self.update(self.update_count(self.collect(self.update_freq)))
         logger.finalize()
 
     def update_count(self, num_steps: int) -> int:
         """How many updates num_steps new env steps earn: num_updates per update_freq steps, carrying the remainder."""
         num_updates, self.update_carry = divmod(num_steps * self.num_updates + self.update_carry, self.update_freq)
         return num_updates
+
+    def collect_while_updating(self, num_steps: int) -> int:
+        """A round of collect with async_updates: collect at least num_steps env steps (return how many), running the
+        updates each step earns (update_count) while the environments take the next one, or before an evaluation, then
+        log the round. Each update thus runs one step later than its step, rather than after the round, and samples a
+        replay buffer without the step in flight; the updates per env step are those of the synchronous rounds."""
+        self.updating_while_collecting = True
+        try:
+            collected = self.collect(num_steps)
+        finally:
+            self.updating_while_collecting = False
+        if self.num_steps >= self.max_steps:  # The last round: also the updates its last step earned.
+            self.run_owed_updates()
+        self.log_owed_round()
+        return collected
+
+    def run_owed_updates(self) -> None:
+        """Run the updates earned but not run yet (with async_updates), keeping copies of the last one's losses for the
+        round's log: the outputs themselves may be CUDA-graph memory that later replays (action selection, other
+        updates) overwrite before the round ends, and they would hold the update's frames and slots meanwhile."""
+        if self.owed_updates:
+            num_updates, self.owed_updates = self.owed_updates, 0
+            if (outputs := self.run_updates(num_updates)) is not None:
+                self.round_outputs = {
+                    key: value.detach().clone() if isinstance(value, torch.Tensor) else value
+                    for key, value in outputs.items()
+                    if key.endswith("_loss")
+                }
+
+    def log_owed_round(self) -> None:
+        """Log the round of the updates run since the last log (with async_updates), if any."""
+        if self.round_outputs is not None:
+            outputs, self.round_outputs = self.round_outputs, None
+            self.log_round(outputs)
 
     @torch.no_grad()
     def collect(self, num_steps: int) -> int:
@@ -306,6 +352,7 @@ class OnlineModule(nn.Module, ABC):
                         self.num_steps,
                         skipped,
                     )
+                self.run_owed_updates()  # Checkpoints then hold every update their steps earned.
                 with self.timings.measure("eval/total"):
                     self.eval_loop()
             self.start_episodes(list(range(self.num_envs)))
@@ -314,9 +361,19 @@ class OnlineModule(nn.Module, ABC):
             self.num_episodes += len(ended)
             self.start_episodes(ended)
 
-        # Select actions, step the environments, and store the resulting experience.
+        # Select actions, step the environments (updating meanwhile in collect_while_updating), and store the resulting
+        # experience.
         mode = "train" if self.num_steps >= self.num_seed else "random"
-        indices, obs, rewards, dones, infos = self.runner.step(mode)
+        if self.updating_while_collecting:
+            self.runner.begin_step(mode)
+            try:
+                self.run_owed_updates()
+            except BaseException:  # Gather the step first: its environments can then be closed or restarted.
+                self.runner.abandon_step()
+                raise
+            indices, obs, rewards, dones, infos = self.runner.end_step()
+        else:
+            indices, obs, rewards, dones, infos = self.runner.step(mode)
         with self.timings.measure("replay_buffer/add_step"):
             for env_index, env_obs, reward, done in zip(indices, obs, rewards, dones):
                 step = {"obs": env_obs, "action": self.runner.action[env_index], "reward": reward}
@@ -327,6 +384,8 @@ class OnlineModule(nn.Module, ABC):
         for env_index, done, info in zip(indices, dones, infos):
             self.count_success(env_index, done, info)
         self.num_steps += len(indices)
+        if self.updating_while_collecting:
+            self.owed_updates += self.update_count(len(indices))
 
     def count_success(self, env_index: int, done: bool, info: dict[str, Any]) -> None:
         """Count a step of environment env_index's episode and, if its info reports it, its success. At the episode's
@@ -375,18 +434,24 @@ class OnlineModule(nn.Module, ABC):
 
     def update(self, num_updates: int | None = None) -> None:
         """A round of gradient updates on replay-buffer batches (num_updates of them), then the round's metrics."""
+        if (outputs := self.run_updates(self.num_updates if num_updates is None else num_updates)) is not None:
+            self.log_round(outputs)
+
+    def run_updates(self, num_updates: int) -> dict[str, Any] | None:
+        """num_updates gradient updates on replay-buffer batches (fewer while it holds no sequence); returns the last
+        one's outputs (None without any). The first after an evaluation visualizes. Gradients are enabled, also when
+        called while collecting."""
         outputs, device = None, self.device
         visualize, self.after_eval = self.after_eval, False
-        num_updates = self.num_updates if num_updates is None else num_updates
-        for index, batch in enumerate(sample_batches(self.replay_buffer, num_updates, self.timings)):
-            if self.cudagraphs:  # The previous update's graph outputs may be overwritten from here on.
-                torch.compiler.cudagraph_mark_step_begin()
-            with self.timings.measure("learn/training_step"):
-                batch = {key: value.to(device) for key, value in batch.items()}
-                outputs = self.training_step(batch, visualize=visualize and index == 0)
-            self.num_updates_this_run += 1
-        if outputs is not None:
-            self.log_round(outputs)
+        with torch.enable_grad():
+            for index, batch in enumerate(sample_batches(self.replay_buffer, num_updates, self.timings)):
+                if self.cudagraphs:  # The previous update's graph outputs may be overwritten from here on.
+                    torch.compiler.cudagraph_mark_step_begin()
+                with self.timings.measure("learn/training_step"):
+                    batch = {key: value.to(device) for key, value in batch.items()}
+                    outputs = self.training_step(batch, visualize=visualize and index == 0)
+                self.num_updates_this_run += 1
+        return outputs
 
     def compile_stages(self, mode: str, stages: Sequence[str] | None = None) -> None:
         """Replace the _<stage>_stage methods of stages (all STAGES if None) by their torch.compile'd versions."""
@@ -495,6 +560,7 @@ class OnlineModule(nn.Module, ABC):
             metrics = {"train/" + key: value for key, value in outputs.items() if key.endswith("_loss")}
             metrics |= {f"gradients/{name}": self.gradient_norm(name) for name in self.GRADIENT_NORMS}
             metrics |= {f"learning_rate/{name}": rate for name, rate in self.learning_rates.items()}
+            metrics["train/updates_this_run"] = self.num_updates_this_run
         on_gpu = self.device.type == "cuda"
         if self.timings.enabled:
             if on_gpu:

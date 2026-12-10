@@ -190,6 +190,16 @@ def test_train_sold_with_parallel_environments(monkeypatch, tmp_path, savi_check
     assert next(tmp_path.glob("logs/version_0/checkpoints/*.ckpt"))
 
 
+def test_train_sold_with_async_updates(monkeypatch, tmp_path, savi_checkpoint):
+    overrides = sold_overrides(tmp_path, savi_checkpoint, num_envs=2, **{"model.async_updates": True})
+    run_entry_point(monkeypatch, train_sold.train, overrides)
+    records = [json.loads(line) for line in open(next(tmp_path.glob("logs/version_0/metrics/metrics.jsonl")))]
+    assert max(record["step"] for record in records) >= 30 and any("train/actor_loss" in r for r in records)
+    assert any("timing/collect/env_wait_ms" in record for record in records)
+    checkpoint = torch.load(next(tmp_path.glob("logs/version_0/checkpoints/*.ckpt")), weights_only=False)
+    assert checkpoint["hyper_parameters"]["async_updates"] is True
+
+
 def test_train_sold_with_bfloat16_autocast(monkeypatch, tmp_path, savi_checkpoint):
     calls = []
     autocast_stages = train_sold.SOLDModule.autocast_stages

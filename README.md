@@ -118,6 +118,18 @@ Episodes too short for one training sequence (`model.imagination_horizon` plus t
 observations) are not stored in the replay buffer (`train/skipped_episodes` counts them), but their returns and success
 are logged. The training episodes' statistics include those of the random seed steps (`model.num_seed`).
 
+By default (`model.async_updates=True`) the models are updated while the environments step: the actions are sent to the
+environment processes, the updates run, and only then are the results gathered, so the GPU no longer waits for the
+environments nor they for it. The updates per environment step are those of the synchronous rounds (`num_updates` per
+`update_freq` steps, the remainder carried): the updates earned by a step run while the environments take the next one,
+so they sample a replay buffer without the step in flight. The updates still owed run before an evaluation (so that
+checkpoints hold every update their steps earned) and at the end of training, and the metrics are logged once per
+`update_freq` steps as before (`train/updates_this_run` counts the updates). The collection is then timed as
+`timing/collect/env_send_ms` and `timing/collect/env_wait_ms`, the time still spent waiting for the environments after
+the updates, instead of `timing/collect/env_step_ms`. It helps when an update takes about as long as an environment
+step or longer; with `num_envs=1` the environment steps in the main process and nothing overlaps.
+`model.async_updates=False` restores the synchronous rounds: collect `update_freq` steps, then run their updates.
+
 
 <details>
     <summary><i>Show sample training outputs</i></summary>
