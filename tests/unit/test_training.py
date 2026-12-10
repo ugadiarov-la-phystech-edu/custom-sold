@@ -11,7 +11,7 @@ import random
 from sold.data.ring_buffer import RingBufferDataset
 from sold.envs.vector import SingleEnv
 from sold.utils import training
-from sold.utils.episode_runner import EpisodeRunner, success_fraction
+from sold.utils.episode_runner import EpisodeRunner, EpisodeSuccess, average_success_metrics, success_fraction
 from sold.utils.profiling import Timings
 from sold.utils.training import ProgressBar, print_summary, resolve_device, set_seed
 from tests import fakes
@@ -183,6 +183,119 @@ def test_episode_runner_without_success_info(monkeypatch):
     monkeypatch.setattr(runner.env.unwrapped, "step", lambda action: original_step(action)[:3] + ({},))
     episode = runner.play_episode(mode="train")
     assert "success" not in episode and "success_sum" not in episode
+
+
+# --------------------------------------------------------------------- an episode's success (EpisodeSuccess)
+def _episode_success(successes, last_n=5):
+    """The metrics of an episode whose steps report successes (None: a step that reports none)."""
+    tracker = EpisodeSuccess(last_n)
+    for success in successes:
+        tracker.add({} if success is None else {"success": success})
+    return tracker.metrics()
+
+
+@pytest.mark.parametrize("successes", [[], [None], [None, None, None]])
+def test_an_episode_without_success_reports_has_no_success_metrics(successes):
+    assert _episode_success(successes) == {}
+
+
+@pytest.mark.parametrize(
+    "successes, last_n, expected",
+    [
+        ([True] * 4, 5, dict(last_step_success=1.0, mean_success=1.0, last_n_mean_success=1.0, max_success=1.0)),
+        ([False] * 4, 5, dict(last_step_success=0.0, mean_success=0.0, last_n_mean_success=0.0, max_success=0.0)),
+        # Achieved in the middle, lost by the end.
+        (
+            [False, True, True, False, False, False],
+            3,
+            dict(last_step_success=0.0, mean_success=2 / 6, last_n_mean_success=0.0, max_success=1.0),
+        ),
+        # Achieved in the last steps only.
+        (
+            [False] * 6 + [True, True],
+            3,
+            dict(last_step_success=1.0, mean_success=2 / 8, last_n_mean_success=2 / 3, max_success=1.0),
+        ),
+        # Flickering.
+        (
+            [True, False] * 4,
+            3,
+            dict(last_step_success=0.0, mean_success=0.5, last_n_mean_success=1 / 3, max_success=1.0),
+        ),
+    ],
+)
+def test_an_episodes_success_metrics(successes, last_n, expected):
+    metrics = _episode_success(successes, last_n)
+    assert metrics == pytest.approx(expected) and set(metrics) == set(expected)
+
+
+def test_the_last_n_window():
+    successes = [True] * 10 + [False, True, False, False]
+    assert _episode_success(successes, 1)["last_n_mean_success"] == 0.0  # The last step's, as last_step_success.
+    assert _episode_success(successes)["last_step_success"] == 0.0
+    assert _episode_success(successes, 4)["last_n_mean_success"] == 0.25  # Exactly the last 4 of 14.
+    assert _episode_success(successes, 5)["last_n_mean_success"] == 0.4
+    assert _episode_success(successes, 14)["last_n_mean_success"] == pytest.approx(11 / 14)  # The whole episode.
+    short = _episode_success([True, False, True], last_n=5)  # Shorter than N: all its steps.
+    assert short["last_n_mean_success"] == short["mean_success"] == pytest.approx(2 / 3)
+
+
+def test_a_success_of_none_is_no_report():
+    tracker = EpisodeSuccess(2)
+    for info in [{"success": None}, {"success": True}, {"success": None}]:
+        tracker.add(info)
+    assert tracker.metrics() == pytest.approx(dict(mean_success=1 / 3, last_n_mean_success=0.5, max_success=1.0))
+    assert _episode_success([None]) == {} and EpisodeSuccess(1).metrics() == {}
+
+
+def test_steps_without_a_report_count_as_unsuccessful():
+    metrics = _episode_success([None, True, None, None], last_n=2)
+    assert metrics == pytest.approx(dict(mean_success=0.25, last_n_mean_success=0.0, max_success=1.0))
+    assert "last_step_success" not in metrics  # The last step reported none.
+    metrics = _episode_success([False, None, None], last_n=2)  # Reported at the first step only.
+    assert metrics == pytest.approx(dict(mean_success=0.0, last_n_mean_success=0.0, max_success=0.0))
+    assert _episode_success([None, None, True], last_n=2) == pytest.approx(
+        dict(last_step_success=1.0, mean_success=1 / 3, last_n_mean_success=0.5, max_success=1.0)
+    )
+
+
+def test_successes_are_read_as_truth_values():
+    truthy = _episode_success([1, np.bool_(True), np.float32(2.0)], last_n=3)
+    falsy = _episode_success([0, np.bool_(False), 0.0], last_n=3)
+    assert set(truthy.values()) == {1.0} and set(falsy.values()) == {0.0}
+    assert all(type(value) is float for value in truthy.values())
+
+
+def test_success_metrics_bounds_and_order_on_random_episodes():
+    rng = np.random.default_rng(0)
+    for _ in range(200):
+        length, last_n = int(rng.integers(1, 30)), int(rng.integers(1, 10))
+        successes = [None if r < 0.2 else bool(r < 0.6) for r in rng.random(length)]
+        metrics = _episode_success(successes, last_n)
+        if all(success is None for success in successes):
+            assert metrics == {}
+            continue
+        assert all(0.0 <= value <= 1.0 for value in metrics.values())
+        assert metrics["max_success"] >= max(metrics["mean_success"], metrics["last_n_mean_success"])
+        assert metrics["max_success"] == float(any(successes))
+
+
+@pytest.mark.parametrize("last_n", [0, -3])
+def test_the_last_n_window_has_at_least_one_step(last_n):
+    with pytest.raises(ValueError, match="last_n"):
+        EpisodeSuccess(last_n)
+
+
+def test_average_success_metrics():
+    assert average_success_metrics([]) == {} == average_success_metrics([{}, {}])
+    episodes = [
+        dict(last_step_success=1.0, mean_success=0.5, last_n_mean_success=1.0, max_success=1.0),
+        dict(mean_success=0.25, last_n_mean_success=0.0, max_success=1.0),  # Its last step reported no success.
+        {},  # Reported none: not counted.
+    ]
+    assert average_success_metrics(episodes) == pytest.approx(
+        dict(last_step_success=1.0, mean_success=0.375, last_n_mean_success=0.5, max_success=1.0)
+    )
 
 
 # ------------------------------------------------------------------------- success statistics

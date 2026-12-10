@@ -1,4 +1,4 @@
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 from sold.envs.vector import check_indices
 from sold.utils.profiling import Timings
@@ -211,3 +211,47 @@ def success_fraction(episode: dict[str, Any]) -> float:
     """The fraction of a played episode's steps (play_episodes) whose info reports success: its success_sum over its
     length, where steps that report none count as unsuccessful."""
     return episode.get("success_sum", 0) / len(episode["reward"])
+
+
+class EpisodeSuccess:
+    """An episode's success, step by step (add each step's info): metrics() are its success at the last step, the
+    fraction of its steps that are successful (mean_success), that fraction over its last last_n steps (all of them
+    if it is shorter: last_n_mean_success) and whether any step was successful (max_success). Steps whose info reports
+    no "success" (or None) count as unsuccessful; an episode none of whose steps reports one has no metrics, and one
+    whose last step reports none has no last_step_success. One tracker per episode: start a new one at every reset."""
+
+    def __init__(self, last_n: int) -> None:
+        if last_n < 1:
+            raise ValueError(f"The last_n window needs at least one step, got {last_n}.")
+        self.num_steps = self.num_successes = 0
+        self.reported = False
+        self.last: bool | None = None  # The last step's success, if it reported one.
+        self.recent: deque[bool] = deque(maxlen=last_n)
+
+    def add(self, info: dict[str, Any]) -> None:
+        value = info.get("success")
+        self.last = None if value is None else bool(value)
+        success = bool(self.last)
+        self.reported |= self.last is not None
+        self.num_steps += 1
+        self.num_successes += success
+        self.recent.append(success)
+
+    def metrics(self) -> dict[str, float]:
+        if not self.reported:
+            return {}
+        metrics = {} if self.last is None else {"last_step_success": float(self.last)}
+        return metrics | {
+            "mean_success": self.num_successes / self.num_steps,
+            "last_n_mean_success": sum(self.recent) / len(self.recent),
+            "max_success": float(self.num_successes > 0),
+        }
+
+
+def average_success_metrics(episodes: Sequence[dict[str, float]]) -> dict[str, float]:
+    """Each success metric (EpisodeSuccess.metrics) averaged over the episodes that have it."""
+    values: defaultdict[str, list[float]] = defaultdict(list)
+    for metrics in episodes:
+        for key, value in metrics.items():
+            values[key].append(value)
+    return {key: sum(episode_values) / len(episode_values) for key, episode_values in values.items()}
