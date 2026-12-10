@@ -13,7 +13,7 @@ from sold.data.info import Fields
 from sold.data.ring_buffer import BOOKKEEPING_FILE, RingBufferDataset
 from sold.data.utils import sample_batches
 from sold.envs.vector import SingleEnv
-from sold.utils.episode_runner import EpisodeRunner, success_fraction
+from sold.utils.episode_runner import DEFAULT_SUCCESS_LAST_N, EpisodeRunner, EpisodeSuccess, average_success_metrics
 from sold.utils.logging import MetricsWriter
 from sold.utils.profiling import Timings
 import sys
@@ -122,6 +122,7 @@ class OnlineModule(nn.Module, ABC):
         profile: bool = True,
         keep_last_checkpoint_only: bool = False,
         async_updates: bool = True,
+        success_last_n: int = DEFAULT_SUCCESS_LAST_N,
     ) -> None:
         """
         Args:
@@ -140,7 +141,10 @@ class OnlineModule(nn.Module, ABC):
             keep_last_checkpoint_only (bool): Delete the run's earlier checkpoints whenever a new one is saved.
             async_updates (bool): Run the updates while the environments step (collect_while_updating) instead of
                 after each round of update_freq steps; the updates per environment step stay the same.
+            success_last_n (int): Window of the episodes' last_n_mean_success, their mean success over their last
+                success_last_n steps (see EpisodeSuccess).
         """
+        EpisodeSuccess(success_last_n)  # Checks the window.
         super().__init__()
         self.env = env if hasattr(env, "num_envs") else SingleEnv(env)  # A batch of environments (sold.envs.vector).
         self.num_envs = self.env.num_envs
@@ -156,6 +160,7 @@ class OnlineModule(nn.Module, ABC):
         self.save_replay_buffer = save_replay_buffer
         self.keep_last_checkpoint_only = keep_last_checkpoint_only
         self.async_updates = async_updates
+        self.success_last_n = success_last_n
         self.owed_updates = 0  # Updates earned by the steps collected but not run yet (async_updates).
         self.updating_while_collecting = False  # In collect_while_updating: collect_step runs and earns updates.
         self.round_metrics: dict[str, Any] | None = None  # The last update's losses and gradient norms (async_updates).
@@ -387,7 +392,7 @@ class OnlineModule(nn.Module, ABC):
     def count_success(self, env_index: int, done: bool, info: dict[str, Any]) -> None:
         """Count a step of environment env_index's episode and, if its info reports it, its success. At the episode's
         end, its last step's success (if reported) and its mean success over its steps (if any reported one, the others
-        counting as unsuccessful) join those logged next, as play_episodes and success_fraction do for evaluations."""
+        counting as unsuccessful) join those logged next."""
         counts = self.episode_successes.setdefault(env_index, [0, 0, 0])
         counts[0] += 1
         if "success" in info:
@@ -498,27 +503,23 @@ class OnlineModule(nn.Module, ABC):
     def _nan_actions(self) -> torch.Tensor:
         return torch.stack([self._nan_action() for _ in range(self.num_envs)])
 
+    def log_episode_videos(self, phase: str, episodes: list[dict[str, Any]]) -> None:
+        """Log the episodes' observations as videos <phase>/episode_<index>."""
+        for index, episode in enumerate(episodes):
+            with self.timings.measure("eval/video_logging"):
+                self.log_video(f"{phase}/episode_{index}", torch.stack(episode["obs"]))
+
     @torch.no_grad()
     def eval_loop(self) -> None:
-        episode_returns, last_step_successes, mean_successes = [], [], []
-        for episode_index, episode in enumerate(self.runner.play_episodes("eval", self.num_eval_episodes)):
-            with self.timings.measure("eval/video_logging"):
-                self.log_video(f"eval/episode_{episode_index}", torch.stack(episode["obs"]))
-            episode_returns.append(sum(episode["reward"]))
-            if "success" in episode:  # Success at the episode's last step.
-                last_step_successes.append(episode["success"])
-            if "success_sum" in episode:  # Success over all its steps.
-                mean_successes.append(success_fraction(episode))
+        episodes = self.runner.play_episodes("eval", self.num_eval_episodes, success_last_n=self.success_last_n)
+        self.log_episode_videos("eval", episodes)
+        episode_returns = [sum(episode["reward"]) for episode in episodes]
         self.log("eval/episode_return", np.mean(episode_returns))
         self.progress.eval_return = float(np.mean(episode_returns))
-        if last_step_successes:
-            self.log("eval/last_step_success", np.mean(last_step_successes))
-        if mean_successes:
-            self.log("eval/mean_success", np.mean(mean_successes))
-
-        for episode_index, episode in enumerate(self.runner.play_episodes("train", 3)):
-            with self.timings.measure("eval/video_logging"):
-                self.log_video(f"train/episode_{episode_index}", torch.stack(episode["obs"]))
+        for name, value in average_success_metrics([episode["success_metrics"] for episode in episodes]).items():
+            self.log(f"eval/{name}", value)
+        del episodes  # Their frames, before the training episodes' are recorded.
+        self.log_episode_videos("train", self.runner.play_episodes("train", 3))
 
         with self.timings.measure("eval/checkpoint"):
             path = self.checkpoints_dir / (

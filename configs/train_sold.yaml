@@ -45,6 +45,9 @@ model:
   # Run the updates while the environments step (in their processes) instead of after each round of update_freq
   # steps: the same updates per env step, each one step after the steps that earned it (README). False: rounds.
   async_updates: True
+  # Episodes' */last_n_mean_success: their mean success over their last success_last_n steps (all their steps if they
+  # are shorter); */max_success: whether any step was successful.
+  success_last_n: 5
 
   optimization:  # Per model: Adam learning rate and gradient-norm clip; with warmup, the learning rate ramps up
     # linearly from 0 over the first warmup_updates updates of a run, fresh or resumed.

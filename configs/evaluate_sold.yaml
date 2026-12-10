@@ -6,5 +6,6 @@ defaults:
 checkpoint_path: "CHECKPOINT_PATH(S)"  # Can be one checkpoint or a directory of checkpoints.
 experiment: "my_experiment"
 eval_episodes: 5
+success_last_n: null  # Window of last_n_mean_success; null: the checkpoint's (its training run's).
 seed: 42
 device: auto

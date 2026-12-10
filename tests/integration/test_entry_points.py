@@ -282,8 +282,15 @@ def test_train_sold_resumes_from_checkpoint(monkeypatch, tmp_path, sold_run, sav
     assert names == ["sold-steps=40-episode=5"]
 
 
-def test_evaluate_sold(monkeypatch, tmp_path, sold_run):
+@pytest.mark.parametrize("success_last_n, checkpoint_n, expected_n", [(None, None, 5), (None, 3, 3), (2, 3, 2)])
+def test_evaluate_sold(monkeypatch, tmp_path, sold_run, success_last_n, checkpoint_n, expected_n):
+    """The success window: the config's success_last_n, or else the checkpoint's (5 for checkpoints without one)."""
     checkpoint = _checkpoint_without_replay_buffer(sold_run, tmp_path)
+    saved = torch.load(checkpoint, weights_only=False)
+    saved["hyper_parameters"].pop("success_last_n", None)
+    if checkpoint_n is not None:
+        saved["hyper_parameters"]["success_last_n"] = checkpoint_n
+    torch.save(saved, checkpoint)
     out = tmp_path / "eval"
     monkeypatch.chdir(tmp_path)
     run_entry_point(
@@ -294,20 +301,43 @@ def test_evaluate_sold(monkeypatch, tmp_path, sold_run):
             f"checkpoint_path='{checkpoint}'",
             "eval_episodes=2",
             "env.max_episode_steps=8",
+            *([] if success_last_n is None else [f"success_last_n={success_last_n}"]),
             *FAKE_ENV,
         ],
     )
     record = json.loads(open(out / "metrics.jsonl").read())
     assert record["step"] == 24 and record["checkpoint"] == str(checkpoint)
+    assert record["success_last_n"] == expected_n
     assert len(record["episode_returns"]) == 2 and 0.0 <= record["last_step_success"] <= 1.0
-    assert len(record["episode_mean_successes"]) == 2 and all(
-        0.0 <= value <= 1.0 for value in record["episode_mean_successes"]
-    )
-    assert record["mean_success"] == pytest.approx(sum(record["episode_mean_successes"]) / 2)
+    for name in ["mean_success", "last_n_mean_success", "max_success"]:
+        episodes = record[f"episode_{name}es"]
+        assert len(episodes) == 2 and all(0.0 <= value <= 1.0 for value in episodes)
+        assert record[name] == pytest.approx(sum(episodes) / 2)
     assert "success_rate" not in record  # Renamed last_step_success.
     assert {"timing/eval/action_selection_ms", "timing/eval/env_step_ms"} <= record.keys()
     videos = sorted(os.listdir(out / "videos" / checkpoint.stem))
     assert videos == ["episode_high_res_0.mp4", "episode_high_res_1.mp4", "episode_obs_0.mp4", "episode_obs_1.mp4"]
+
+
+def test_evaluate_sold_checks_the_success_window_before_building_an_environment(monkeypatch, tmp_path):
+    built = []
+    monkeypatch.setattr(evaluate_sold.hydra.utils, "instantiate", lambda *args, **kwargs: built.append(args))
+    monkeypatch.setenv("HYDRA_FULL_ERROR", "1")  # Hydra raises the error instead of exiting.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "checkpoints").mkdir()
+    (tmp_path / "checkpoints" / "sold-steps=0.ckpt").touch()  # A checkpoint whose environment would be built.
+    with pytest.raises(ValueError, match="last_n"):
+        run_entry_point(
+            monkeypatch,
+            evaluate_sold.evaluate,
+            [
+                f"hydra.run.dir={tmp_path / 'eval'}",
+                f"checkpoint_path={tmp_path / 'checkpoints'}",
+                "success_last_n=0",
+                *FAKE_ENV,
+            ],
+        )
+    assert not built
 
 
 def test_evaluate_sold_directory_without_success_info(monkeypatch, tmp_path, sold_run):
@@ -335,7 +365,7 @@ def test_evaluate_sold_directory_without_success_info(monkeypatch, tmp_path, sol
     )
     records = [json.loads(line) for line in open(out / "metrics.jsonl")]
     assert sorted(r["step"] for r in records) == [0, 24]
-    assert all(
-        not {"last_step_success", "mean_success", "episode_mean_successes", "success_rate"} & r.keys() for r in records
-    )
+    # No success metric (only the window they would have used).
+    assert all(record["success_last_n"] == 5 for record in records)
+    assert not any("success" in key for record in records for key in record if key != "success_last_n")
     assert len(closed) == 2  # Each checkpoint's environment, after its episodes.

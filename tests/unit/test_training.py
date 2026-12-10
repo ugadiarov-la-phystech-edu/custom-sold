@@ -11,7 +11,7 @@ import random
 from sold.data.ring_buffer import RingBufferDataset
 from sold.envs.vector import SingleEnv
 from sold.utils import training
-from sold.utils.episode_runner import EpisodeRunner, EpisodeSuccess, average_success_metrics, success_fraction
+from sold.utils.episode_runner import EpisodeRunner, EpisodeSuccess, average_success_metrics
 from sold.utils.profiling import Timings
 from sold.utils.training import ProgressBar, print_summary, resolve_device, set_seed
 from tests import fakes
@@ -165,7 +165,7 @@ def test_episode_runner_plays_whole_episodes_with_rendering():
     runner, calls = _runner()
     episode = runner.play_episode("eval", render=lambda env: torch.zeros(3, 4, 4))
     assert len(episode["obs"]) == len(episode["rendered"]) == 9 and len(episode["reward"]) == 8
-    assert "success" in episode and runner.all_done
+    assert "last_step_success" in episode["success_metrics"] and runner.all_done
     assert calls[0] == ([True], "eval") and all(is_first == [False] for is_first, _ in calls[1:])
     assert "rendered" not in runner.play_episode("train")
 
@@ -182,7 +182,7 @@ def test_episode_runner_without_success_info(monkeypatch):
     original_step = runner.env.unwrapped.step
     monkeypatch.setattr(runner.env.unwrapped, "step", lambda action: original_step(action)[:3] + ({},))
     episode = runner.play_episode(mode="train")
-    assert "success" not in episode and "success_sum" not in episode
+    assert episode["success_metrics"] == {}
 
 
 # --------------------------------------------------------------------- an episode's success (EpisodeSuccess)
@@ -280,7 +280,7 @@ def test_success_metrics_bounds_and_order_on_random_episodes():
         assert metrics["max_success"] == float(any(successes))
 
 
-@pytest.mark.parametrize("last_n", [0, -3])
+@pytest.mark.parametrize("last_n", [0, -3, 2.5, True, "5"])
 def test_the_last_n_window_has_at_least_one_step(last_n):
     with pytest.raises(ValueError, match="last_n"):
         EpisodeSuccess(last_n)
@@ -312,47 +312,89 @@ def _success_runner(actions, num_envs=1, **env_kwargs):
     return EpisodeRunner(fakes.FakeBatchEnv(num_envs, **env_kwargs), policy)
 
 
-def test_played_episodes_sum_the_success_of_every_step():
+def _reported(runner, report):
+    """Make the runner's (single) environment report success only at the steps t (1-based) where report(t) is True."""
+    unwrapped = runner.env.unwrapped
+    original_step = unwrapped.step
+
+    def step(action):
+        obs, reward, done, info = original_step(action)
+        return obs, reward, done, info if report(unwrapped.t) else {}
+
+    unwrapped.step = step
+
+
+def test_played_episodes_have_their_success_metrics():
     runner = _success_runner([1, 1, -1, -1, -1, 1], max_episode_steps=6)
     episode = runner.play_episode("eval")
     # x: 0.1, 0.2, 0.1, 0.0, -0.1, 0.0: successful at the first three of the 6 steps, not at the last.
-    assert episode["success_sum"] == 3 and episode["success"] is False and len(episode["reward"]) == 6
-    assert success_fraction(episode) == 0.5
+    assert len(episode["reward"]) == 6
+    assert episode["success_metrics"] == pytest.approx(
+        dict(last_step_success=0.0, mean_success=0.5, last_n_mean_success=2 / 5, max_success=1.0)
+    )
 
 
-def test_played_episodes_of_unequal_lengths_sum_their_own_steps():
+@pytest.mark.parametrize("last_n, expected", [(1, 0.0), (2, 0.0), (4, 0.25), (6, 0.5), (10, 0.5)])
+def test_played_episodes_use_the_last_n_steps(last_n, expected):
+    runner = _success_runner([1, 1, -1, -1, -1, 1], max_episode_steps=6)
+    episode = runner.play_episode("eval", success_last_n=last_n)
+    assert episode["success_metrics"]["last_n_mean_success"] == pytest.approx(expected)
+
+
+def test_played_episodes_of_unequal_lengths_have_their_own_windows():
     runner = _success_runner([1] * 20, num_envs=2, episode_lengths=[2, 5])
-    episodes = runner.play_episodes("eval", 3)  # Environment 0 plays episodes 0 and 2, environment 1 episode 1.
+    episodes = runner.play_episodes("eval", 3, success_last_n=3)  # Environment 0 plays episodes 0 and 2.
     assert [len(episode["reward"]) for episode in episodes] == [2, 5, 2]
-    assert [episode["success_sum"] for episode in episodes] == [2, 5, 2]  # x > 0.05 from the first step on.
-    assert [success_fraction(episode) for episode in episodes] == [1.0, 1.0, 1.0]
-    assert all(episode["success"] is True for episode in episodes)
+    # x > 0.05 from the first step on; the 2-step episodes are shorter than the window: all their steps.
+    assert all(
+        episode["success_metrics"]
+        == dict(last_step_success=1.0, mean_success=1.0, last_n_mean_success=1.0, max_success=1.0)
+        for episode in episodes
+    )
 
 
-def test_played_episodes_count_the_steps_that_report_success(monkeypatch):
-    runner = _success_runner([1] * 6, max_episode_steps=6)
+def test_a_restarted_episode_does_not_carry_the_previous_ones_success(monkeypatch):
+    runner = _success_runner([1] * 20, max_episode_steps=4)
     unwrapped = runner.env.unwrapped
-    original_step = unwrapped.step
+    original_step, steps = unwrapped.step, []
 
-    def step(action):  # Success reported at odd steps and at the last one.
+    def step(action):  # Successful during the first episode only.
         obs, reward, done, info = original_step(action)
-        return obs, reward, done, info if unwrapped.t % 2 or unwrapped.t == 6 else {}
+        steps.append(1)
+        return obs, reward, done, {"success": len(steps) <= 4}
 
     monkeypatch.setattr(unwrapped, "step", step)
-    episode = runner.play_episode("eval")
-    assert episode["success_sum"] == 4 and episode["success"] is True  # Steps 1, 3, 5 and 6.
-    assert success_fraction(episode) == 4 / 6  # Per step of the episode: unreported steps count as unsuccessful.
-
-
-def test_an_episode_whose_last_step_reports_no_success_has_only_its_success_sum(monkeypatch):
-    runner = _success_runner([1] * 6, max_episode_steps=6)
-    unwrapped = runner.env.unwrapped
-    original_step = unwrapped.step
-    monkeypatch.setattr(
-        unwrapped, "step", lambda action: (*original_step(action)[:3], {} if unwrapped.t == 6 else {"success": 1.0})
+    first, second = runner.play_episodes("eval", 2, success_last_n=8)
+    assert first["success_metrics"]["max_success"] == 1.0 and first["success_metrics"]["mean_success"] == 1.0
+    assert second["success_metrics"] == dict(
+        last_step_success=0.0, mean_success=0.0, last_n_mean_success=0.0, max_success=0.0
     )
+
+
+def test_played_episodes_count_the_steps_that_report_success():
+    runner = _success_runner([1] * 6, max_episode_steps=6)
+    _reported(runner, lambda t: t % 2 or t == 6)  # Steps 1, 3, 5 and 6, all successful (x > 0.05).
     episode = runner.play_episode("eval")
-    assert "success" not in episode and episode["success_sum"] == 5 and success_fraction(episode) == 5 / 6
+    # Per step of the episode: unreported steps count as unsuccessful.
+    assert episode["success_metrics"] == pytest.approx(
+        dict(last_step_success=1.0, mean_success=4 / 6, last_n_mean_success=3 / 5, max_success=1.0)
+    )
+
+
+def test_an_episode_whose_last_step_reports_no_success_has_no_last_step_success():
+    runner = _success_runner([1] * 6, max_episode_steps=6)
+    _reported(runner, lambda t: t != 6)
+    episode = runner.play_episode("eval", render=lambda env: torch.zeros(1))  # Rendering too.
+    assert episode["success_metrics"] == pytest.approx(
+        dict(mean_success=5 / 6, last_n_mean_success=4 / 5, max_success=1.0)
+    )
+
+
+def test_played_episodes_need_a_window_of_at_least_one_step():
+    runner = _success_runner([1] * 6, max_episode_steps=6)
+    with pytest.raises(ValueError, match="last_n"):
+        runner.play_episodes("eval", 1, success_last_n=0)
+    assert runner.all_done
 
 
 # ----------------------------------------------------------------------------- round logging
@@ -529,6 +571,8 @@ def test_fit_logs_metrics(fitted):
         "eval/episode_return",
         "eval/last_step_success",
         "eval/mean_success",
+        "eval/last_n_mean_success",
+        "eval/max_success",
         "train/episode_return",
         "train/buffer_size",
         "train/dynamics_loss",
@@ -746,7 +790,8 @@ def test_runner_plays_each_environments_share_of_the_episodes_in_order():
     episodes = runner.play_episodes("eval", 5)
     markers = [episode["obs"][0][1].max().item() for episode in episodes]
     assert markers == [0, 50, 100, 0, 50] and [len(episode["obs"]) for episode in episodes] == [3, 6, 4, 3, 6]
-    assert all(len(episode["reward"]) == len(episode["obs"]) - 1 and "success" in episode for episode in episodes)
+    assert all(len(episode["reward"]) == len(episode["obs"]) - 1 for episode in episodes)
+    assert all("last_step_success" in episode["success_metrics"] for episode in episodes)
     # Each recorded observation is still its own step's (not overwritten by the other environments' later steps).
     assert all(_steps_of(episode["obs"]) == list(range(len(episode["obs"]))) for episode in episodes)
     assert runner.all_done
@@ -799,7 +844,7 @@ def test_runner_plays_episodes_in_batches_of_environments():
     runner = EpisodeRunner(fakes.FakeBatchEnv(3), lambda obs, **kwargs: torch.zeros(3, 2))
     episodes = runner.play_episodes("eval", 4)
     assert all(len(episode["obs"]) == 9 and len(episode["reward"]) == 8 for episode in episodes)
-    assert all("success" in episode for episode in episodes)
+    assert all("last_step_success" in episode["success_metrics"] for episode in episodes)
     assert [episode["obs"][0][1].max().item() for episode in episodes] == [0, 50, 100, 0]  # Two batches of three.
     with pytest.raises(ValueError, match="single environment"):
         runner.play_episodes("eval", 1, render=lambda env: None)
@@ -1387,24 +1432,50 @@ def test_latest_checkpoint_loads_without_training_state(fitted):
     assert loaded.max_steps == 99 and loaded.replay_buffer is None and loaded.optimizers == []
 
 
-def test_evaluation_logs_the_last_step_and_mean_success_of_its_episodes(monkeypatch, tmp_path):
-    """Evaluation episodes (made up here: 2 of them, of 8 steps) give eval/last_step_success, the mean of their last
-    steps' success, and eval/mean_success, the mean of their success sums over their lengths."""
-    play_episodes = EpisodeRunner.play_episodes
+def test_evaluation_logs_the_success_metrics_of_its_episodes(monkeypatch, tmp_path):
+    """Evaluation episodes (their success metrics made up here: 2 of them) give eval/<metric>, each the mean over the
+    episodes that have it; the module's success_last_n is the window."""
+    play_episodes, windows = EpisodeRunner.play_episodes, []
+    made_up_metrics = [
+        dict(last_step_success=1.0, mean_success=2 / 8, last_n_mean_success=0.2, max_success=1.0),
+        dict(mean_success=6 / 8, last_n_mean_success=1.0, max_success=1.0),  # Its last step reported none.
+    ]
 
-    def made_up(self, mode, num_episodes, render=None):
-        episodes = play_episodes(self, mode, num_episodes, render)
+    def made_up(self, mode, num_episodes, render=None, success_last_n=5):
+        episodes = play_episodes(self, mode, num_episodes, render, success_last_n)
         if mode == "eval":
-            for index, episode in enumerate(episodes):
-                episode["success"], episode["success_sum"] = index == 0, 2 + 4 * index
+            windows.append(success_last_n)
+            for episode, metrics in zip(episodes, made_up_metrics):
+                episode["success_metrics"] = metrics
         return episodes
 
     monkeypatch.setattr(EpisodeRunner, "play_episodes", made_up)
-    sold = make_tiny_sold(max_steps=20)
+    sold = make_tiny_sold(max_steps=20, success_last_n=3)
     logger = fit_sold(sold, tmp_path)
     records = [record for record in read_metrics(logger.log_dir) if "eval/mean_success" in record]
-    assert records and all(record["eval/last_step_success"] == 0.5 for record in records)
-    assert all(record["eval/mean_success"] == pytest.approx((2 / 8 + 6 / 8) / 2) for record in records)
+    assert records and set(windows) == {3}
+    for record in records:
+        assert record["eval/last_step_success"] == 1.0 and record["eval/mean_success"] == pytest.approx(0.5)
+        assert record["eval/last_n_mean_success"] == pytest.approx(0.6) and record["eval/max_success"] == 1.0
+
+
+@pytest.mark.parametrize("success_last_n", [0, -1])
+def test_the_success_window_has_at_least_one_step(success_last_n):
+    with pytest.raises(ValueError, match="last_n"):
+        make_tiny_sold(success_last_n=success_last_n)
+
+
+def test_the_success_window_is_a_hyperparameter(tmp_path):
+    from sold.train_sold import SOLDModule
+
+    sold = make_tiny_sold(max_steps=10, success_last_n=3)  # The seed steps; the step-0 evaluation saves a checkpoint.
+    assert sold.success_last_n == 3 and sold.hparams["success_last_n"] == 3
+    path = next(Path(fit_sold(sold, tmp_path).log_dir).glob("checkpoints/*.ckpt"))
+    assert SOLDModule.load(path, env=fakes.make_fake_env()).success_last_n == 3
+    checkpoint = torch.load(path, weights_only=False)
+    del checkpoint["hyper_parameters"]["success_last_n"]  # As in checkpoints of earlier versions.
+    torch.save(checkpoint, path)
+    assert SOLDModule.load(path, env=fakes.make_fake_env()).success_last_n == 5
 
 
 # ------------------------------------------------------------------------- training success statistics

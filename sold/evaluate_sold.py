@@ -4,7 +4,7 @@ import json
 from omegaconf import DictConfig
 import os
 from sold.train_sold import SOLDModule
-from sold.utils.episode_runner import success_fraction
+from sold.utils.episode_runner import EpisodeSuccess, average_success_metrics
 from sold.utils.training import resolve_device, set_seed
 import torch
 from torchvision import transforms
@@ -35,6 +35,8 @@ def evaluate(cfg: DictConfig):
     output_dir = hydra.core.hydra_config.HydraConfig.get().runtime.output_dir
     checkpoint_files = get_checkpoint_files(cfg.checkpoint_path)
     device = resolve_device(cfg.device)
+    if cfg.success_last_n is not None:
+        EpisodeSuccess(cfg.success_last_n)  # Checks the window before any environment is built.
 
     for checkpoint in tqdm(checkpoint_files, disable=len(checkpoint_files) == 1, desc="Evaluating checkpoints"):
         env = hydra.utils.instantiate(cfg.env)
@@ -44,12 +46,14 @@ def evaluate(cfg: DictConfig):
         videos_dir = os.path.join(output_dir, "videos")
         os.makedirs(videos_dir, exist_ok=True)
         metrics_filename = os.path.join(output_dir, "metrics.jsonl")
-        episode_returns, last_step_successes, mean_successes = [], [], []
+        # The success window: the config's, or else the checkpoint's.
+        success_last_n = sold.success_last_n if cfg.success_last_n is None else cfg.success_last_n
+        episode_returns, episode_successes = [], []
         for episode_index in range(cfg.eval_episodes):
             checkpoint_filename = os.path.splitext(os.path.basename(checkpoint))[0]
             checkpoint_videos_dir = os.path.join(videos_dir, checkpoint_filename)
             os.makedirs(checkpoint_videos_dir, exist_ok=True)
-            episode = sold.runner.play_episode(mode="eval", render=render_high_res)
+            episode = sold.runner.play_episode(mode="eval", render=render_high_res, success_last_n=success_last_n)
             write_video(
                 os.path.join(checkpoint_videos_dir, f"episode_obs_{episode_index}.mp4"),
                 (torch.stack(episode["obs"]).permute(0, 2, 3, 1)),
@@ -61,10 +65,7 @@ def evaluate(cfg: DictConfig):
                 fps=10,
             )
             episode_returns.append(sum(episode["reward"]))
-            if "success" in episode:  # Success at the episode's last step.
-                last_step_successes.append(episode["success"])
-            if "success_sum" in episode:  # Success over all its steps.
-                mean_successes.append(success_fraction(episode))
+            episode_successes.append(episode["success_metrics"])
 
         # Log return and success metrics.
         with open(metrics_filename, mode="a") as file:
@@ -72,12 +73,13 @@ def evaluate(cfg: DictConfig):
                 "step": sold.num_steps,
                 "checkpoint": checkpoint,
                 "episode_returns": episode_returns,
+                "success_last_n": success_last_n,
             }
-            if last_step_successes:
-                record["last_step_success"] = sum(last_step_successes) / len(last_step_successes)
-            if mean_successes:
-                record["mean_success"] = sum(mean_successes) / len(mean_successes)
-                record["episode_mean_successes"] = mean_successes
+            # Each success metric's mean over the episodes that have it, and for all but the last step's, their values.
+            record |= average_success_metrics(episode_successes)
+            for name in dict.fromkeys(name for metrics in episode_successes for name in metrics):
+                if name != "last_step_success":
+                    record[f"episode_{name}es"] = [metrics[name] for metrics in episode_successes if name in metrics]
             record |= {f"timing/{name}_ms": milliseconds for name, milliseconds in sold.timings.summary().items()}
             file.write(json.dumps(record) + "\n")
         env.close()  # Each checkpoint has its own environment.

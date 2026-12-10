@@ -1,9 +1,12 @@
 from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
+import operator
 from sold.envs.vector import check_indices
 from sold.utils.profiling import Timings
 import torch
 from typing import Any
+
+DEFAULT_SUCCESS_LAST_N = 5  # Window of the episodes' last_n_mean_success (EpisodeSuccess).
 
 
 class EpisodeRunner:
@@ -143,18 +146,22 @@ class EpisodeRunner:
 
     @torch.no_grad()
     def play_episodes(
-        self, mode: str, num_episodes: int, render: Callable[[Any], torch.Tensor] | None = None
+        self,
+        mode: str,
+        num_episodes: int,
+        render: Callable[[Any], torch.Tensor] | None = None,
+        success_last_n: int = DEFAULT_SUCCESS_LAST_N,
     ) -> list[dict[str, Any]]:
         """Play num_episodes whole episodes without storing experience: every environment plays ceil(num_episodes /
         num_envs) episodes, each starting as soon as its previous one ends, and episode k of environment i is returned
         as episode i + k * num_envs if that is below num_episodes (the others are dropped). With episodes of equal
         length, the environments play in lockstep, as rounds of num_envs episodes.
 
-        Each episode has the observations, rewards and, with render (one environment only), a frame after every reset
-        and step under "rendered". Where its environment reports "success" in its infos, the episode also has the last
-        step's "success" (if that step reports one) and "success_sum", the number of its steps whose info reports
-        success (see success_fraction).
+        Each episode has the observations, rewards, "success_metrics" (EpisodeSuccess.metrics with a window of
+        success_last_n steps: none if its environment reports no "success" in its infos) and, with render (one
+        environment only), a frame after every reset and step under "rendered".
         """
+        EpisodeSuccess(success_last_n)  # Checks the window before any episode starts.
         self._check_idle()
         if not self.all_done:
             raise RuntimeError("Current training episode must have terminated before playing an episode.")
@@ -167,11 +174,13 @@ class EpisodeRunner:
         rounds = -(-num_episodes // num_envs)  # Every environment plays as many, so that equal lengths stay in step.
         played = [0] * num_envs
         current: dict[int, defaultdict[str, Any]] = {}
+        successes: dict[int, EpisodeSuccess] = {}
         episodes: dict[int, dict[str, Any]] = {}
 
         def start(indices: list[int]) -> None:
             for index, obs in zip(indices, self.reset(indices, phase="eval")):
                 current[index] = defaultdict(list)
+                successes[index] = EpisodeSuccess(success_last_n)
                 self._record(current[index], obs, render)
 
         start(list(range(num_envs)))
@@ -182,11 +191,9 @@ class EpisodeRunner:
                 episode = current[index]
                 episode["reward"].append(reward)
                 self._record(episode, env_obs, render)
-                if "success" in info:
-                    episode["success_sum"] = episode.get("success_sum", 0) + int(bool(info["success"]))
+                successes[index].add(info)
                 if done:
-                    if "success" in info:
-                        episode["success"] = bool(info["success"])
+                    episode["success_metrics"] = successes[index].metrics()
                     episodes[index + num_envs * played[index]] = episode
                     played[index] += 1
                     if played[index] < rounds:
@@ -202,15 +209,14 @@ class EpisodeRunner:
         if render is not None:
             episode["rendered"].append(render(self.env))
 
-    def play_episode(self, mode: str = "eval", render: Callable[[Any], torch.Tensor] | None = None) -> dict[str, Any]:
+    def play_episode(
+        self,
+        mode: str = "eval",
+        render: Callable[[Any], torch.Tensor] | None = None,
+        success_last_n: int = DEFAULT_SUCCESS_LAST_N,
+    ) -> dict[str, Any]:
         """One whole episode (of the first environment), as play_episodes."""
-        return self.play_episodes(mode, 1, render)[0]
-
-
-def success_fraction(episode: dict[str, Any]) -> float:
-    """The fraction of a played episode's steps (play_episodes) whose info reports success: its success_sum over its
-    length, where steps that report none count as unsuccessful."""
-    return episode.get("success_sum", 0) / len(episode["reward"])
+        return self.play_episodes(mode, 1, render, success_last_n)[0]
 
 
 class EpisodeSuccess:
@@ -221,8 +227,12 @@ class EpisodeSuccess:
     whose last step reports none has no last_step_success. One tracker per episode: start a new one at every reset."""
 
     def __init__(self, last_n: int) -> None:
-        if last_n < 1:
-            raise ValueError(f"The last_n window needs at least one step, got {last_n}.")
+        try:  # A whole number of steps (an int or numpy integer, not a bool), at least one.
+            valid = not isinstance(last_n, bool) and operator.index(last_n) >= 1
+        except TypeError:
+            valid = False
+        if not valid:
+            raise ValueError(f"The last_n window needs a whole number of steps, at least one, got {last_n!r}.")
         self.num_steps = self.num_successes = 0
         self.reported = False
         self.last: bool | None = None  # The last step's success, if it reported one.

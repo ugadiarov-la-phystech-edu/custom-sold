@@ -13,6 +13,7 @@ from sold.envs.vector import VectorEnv
 from sold.modeling.autoencoder.base import Autoencoder
 from sold.modeling.autoencoder.losses import reconstruction_loss
 from sold.modeling.distributions import Moments
+from sold.utils.episode_runner import DEFAULT_SUCCESS_LAST_N
 from sold.utils.module import FreezeParameters
 from sold.utils.training import OnlineModule, print_summary, set_seed
 from sold.utils.visualizations import dynamics_figure, imagination_figures, reward_figures
@@ -113,6 +114,7 @@ class SOLDModule(OnlineModule):
         profile: bool = True,
         keep_last_checkpoint_only: bool = False,
         async_updates: bool = True,
+        success_last_n: int = DEFAULT_SUCCESS_LAST_N,
         optimization: Mapping[str, Mapping[str, float]] | None = None,  # Or flat legacy_hparams (old checkpoints).
         language: Mapping[str, Any] | None = None,
         **legacy_hparams: Any,
@@ -150,6 +152,7 @@ class SOLDModule(OnlineModule):
             profile,
             keep_last_checkpoint_only,
             async_updates,
+            success_last_n,
         )
         self.hparams = hparams
 
