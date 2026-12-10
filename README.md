@@ -108,12 +108,12 @@ python train_sold.py preset=push_red num_envs=1
 ```
 The number of updates per environment step stays the same, so runs remain comparable. Each environment ends its episodes
 on its own (e.g. multi_object_fetch's Stack tasks end early when a block falls) and starts a new one at once; step
-counts count only the environments stepped, and the episode statistics (`train/episode_return`,
-`train/last_step_success` and `train/mean_success`, the mean over episodes of their fraction of successful steps, ...)
-are logged once N episodes have ended. When an evaluation is due (every `eval_freq` env steps), the environments finish
-their episodes first, waiting for each other, so that the evaluation and its checkpoint come with no episode in
-progress: with N environments, up to about `N * max_episode_steps` env steps later (a warning tells when that skips an
-evaluation). Evaluation plays rounds of N episodes, each environment starting its next one as soon as its last ends.
+counts count only the environments stepped, and the episode statistics (`train/episode_return`, the success metrics
+below, ...) are logged once N episodes have ended. When an evaluation is due (every `eval_freq` env steps), the
+environments finish their episodes first, waiting for each other, so that the evaluation and its checkpoint come with
+no episode in progress: with N environments, up to about `N * max_episode_steps` env steps later (a warning tells when
+that skips an evaluation). Evaluation plays rounds of N episodes, each environment starting its next one as soon as its
+last ends.
 Episodes too short for one training sequence (`model.imagination_horizon` plus the largest `model.num_context`
 observations) are not stored in the replay buffer (`train/skipped_episodes` counts them), but their returns and success
 are logged. The training episodes' statistics include those of the random seed steps (`model.num_seed`).
@@ -155,6 +155,22 @@ python evaluate_sold.py checkpoint_path=PATH_TO_CHECKPOINT(S)
 ```
 which will log performance metrics and visualizations for the given checkpoints.
 
+#### Success metrics
+Where the environment reports `info["success"]` (multi_object_fetch, Language-Table), training and evaluation episodes
+are logged with four success metrics (`train/*` and `eval/*`), each the mean over the episodes that have it:
+- `last_step_success`: success at the episode's last step;
+- `mean_success`: the fraction of its steps that are successful;
+- `last_n_mean_success`: that fraction over its last `model.success_last_n` steps (default 5; all its steps if it is
+  shorter): whether the task is achieved and kept at the end;
+- `max_success`: 1 if any of its steps is successful: whether the task was achieved at all.
+
+Steps are agent steps: each reports the success of the last of its `action_repeat` simulator steps (a success at an
+earlier one is not seen); steps that report no success count as unsuccessful, and episodes none of whose steps reports
+one have none of the metrics.
+`evaluate_sold.py` writes the same metrics, their per-episode values (`episode_mean_successes`,
+`episode_last_n_mean_successes`, `episode_max_successes`) and the window it used (`success_last_n`: the checkpoint's,
+unless `success_last_n=...` is given).
+
 ### Static text instructions
 In multi_object_fetch's Multicolor tasks the target's color changes every episode and is named only by the instruction
 (e.g. "reach the turquoise object"); they need the language package of
@@ -189,9 +205,8 @@ pip install --no-deps -e PATH_TO/language-table  # Its other requirements are fo
 (its environment's other imports, absl-py, opencv-python, scipy and six, are already in the environment).
 The environment suite `language_table` (`sold/envs/from_language_table.py`) names tasks
 `{Block4|Block8|NChooseK}_{BlockToBlock|DenseBlockToBlock}[_FixedTarget]`. As in multi_object_fetch, episodes have a
-fixed length: success, which ends Language-Table's episodes, is only reported (`info["success"]`: `*/last_step_success`
-is the last step's, `*/mean_success` the mean over episodes of each one's fraction of successful steps, for training and
-evaluation episodes), and the time limit ends them. Frames are the camera's whole 180x320 images resized to
+fixed length: success, which ends Language-Table's episodes, is only reported (`info["success"]`, for the success
+metrics above), and the time limit ends them. Frames are the camera's whole 180x320 images resized to
 `image_size`, which squashes them about 1.8:1 horizontally for square sizes. Actions are in [-1, 1], as
 multi_object_fetch's, scaled to Language-Table's +-0.1 m moves of the arm.
 [`language_table_block4.yaml`](./configs/environment/language_table_block4.yaml) is BLOCK_4 with a fixed target and the

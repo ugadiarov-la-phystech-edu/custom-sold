@@ -158,6 +158,10 @@ def tiny_sold(fake_env):
     return make_tiny_sold(fake_env)
 
 
+# The episodes' success metrics (sold.utils.episode_runner.EpisodeSuccess), logged as train/<name> and eval/<name>.
+SUCCESS_METRICS = ["last_step_success", "mean_success", "last_n_mean_success", "max_success"]
+
+
 def read_metrics(log_dir):
     """The records of log_dir/metrics/metrics.jsonl."""
     return [json.loads(line) for line in open(Path(log_dir) / "metrics" / "metrics.jsonl")]

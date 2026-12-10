@@ -136,7 +136,7 @@ def test_t5_instruction_encoder_reads_the_forks_cache():
 @pytest.mark.slow
 def test_sold_trains_on_language_table_with_static_instructions(tmp_path):
     pytest.importorskip("language_table.language")
-    from tests.conftest import fit_sold, make_tiny_savi, make_tiny_sold, read_metrics
+    from tests.conftest import SUCCESS_METRICS, fit_sold, make_tiny_savi, make_tiny_sold, read_metrics
 
     env = envs.make_env(
         "language_table", NAME, (16, 16), 8, 2, seed=8, instruction={"max_length": MAX_LENGTH, "cache_path": CACHE}
@@ -148,7 +148,7 @@ def test_sold_trains_on_language_table_with_static_instructions(tmp_path):
     finally:
         env.close()
     keys = set().union(*read_metrics(logger.log_dir))  # Language-Table reports success at every step.
-    assert {"train/last_step_success", "train/mean_success", "eval/last_step_success", "eval/mean_success"} <= keys
+    assert {f"{phase}/{name}" for phase in ["train", "eval"] for name in SUCCESS_METRICS} <= keys
     stored = sold.replay_buffer.ring_buffer["instruction"][: sold.replay_buffer.num_timesteps]
     assert sold.num_steps == 20 and (stored[:, 0] > 0).all()  # Every stored step has its episode's instruction.
     assert sold.replay_buffer.info.num_skipped_episodes == 0  # Fixed-length episodes: none too short to store.
