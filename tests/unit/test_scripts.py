@@ -216,15 +216,16 @@ _PRESET_COMMON = [
 
 
 @pytest.mark.parametrize(
-    "preset, name, experiment, max_length",
+    "preset, name, experiment, max_length, max_episode_steps",
     [
-        ("reach_multicolor_s5a", "ReachMulticolor_0to4Distractors_Dense-v1", "_4layers_savi7_s5a", 8),
-        ("push_multicolor_s5a", "PushMulticolor_0to4Distractors_Dense-v1", "_4layers_savi8_s5a", 8),
-        ("pick_multicolor_s5a", "PickMulticolor_0to4Distractors_Dense-v1", "_4layers_savi8_s5a", 8),
-        ("stack_onto1_fixed_s5a", "StackOnto1Fixed_0to4Distractors_Staged-v1", "_staged_4layers_savi8_s5a", 13),
+        # ReachMulticolor: 50 simulator steps, like ReachRed (pitfall #9); the others 100.
+        ("reach_multicolor_s5a", "ReachMulticolor_0to4Distractors_Dense-v1", "_4layers_savi7_s5a", 8, 25),
+        ("push_multicolor_s5a", "PushMulticolor_0to4Distractors_Dense-v1", "_4layers_savi8_s5a", 8, 50),
+        ("pick_multicolor_s5a", "PickMulticolor_0to4Distractors_Dense-v1", "_4layers_savi8_s5a", 8, 50),
+        ("stack_onto1_fixed_s5a", "StackOnto1Fixed_0to4Distractors_Staged-v1", "_staged_4layers_savi8_s5a", 13, 50),
     ],
 )
-def test_static_instruction_presets(preset, name, experiment, max_length):
+def test_static_instruction_presets(preset, name, experiment, max_length, max_episode_steps):
     with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
         cfg = compose("train_sold", overrides=[f"preset={preset}"])
         baseline = compose(
@@ -232,7 +233,8 @@ def test_static_instruction_presets(preset, name, experiment, max_length):
         )
     model = OmegaConf.to_container(cfg.model, resolve=True)  # Not Hydra's runtime interpolations.
     env = model["env"]
-    assert env["name"] == name and env["max_episode_steps"] == 50 and env["instruction"] == {"max_length": max_length}
+    assert env["name"] == name and env["instruction"] == {"max_length": max_length}
+    assert env["max_episode_steps"] == max_episode_steps and env["action_repeat"] == 2
     # Stack episodes can end early: each of the default 8 environments restarts on its own (no preset sets fewer).
     assert cfg.num_envs == 8 and "num_envs" not in (CONFIGS_DIR / "preset" / f"{preset}.yaml").read_text()
     assert model["language"] == {

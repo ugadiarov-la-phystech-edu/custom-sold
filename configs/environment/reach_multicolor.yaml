@@ -1,10 +1,11 @@
 # multi_object_fetch ReachMulticolor with 0 to 4 distractors: the target's color changes every episode and is named
-# only by the instruction, given whole from the first step (sold.envs.wrappers.instruction). Unlike ReachRed (pitfall
-# #9), its own limit is 100 simulator steps: 50 agent steps.
+# only by the instruction, given whole from the first step (sold.envs.wrappers.instruction). Episodes last 50 simulator
+# steps (25 agent steps), like ReachRed's (pitfall #9); the environment's own limit is 100 simulator steps.
 defaults:
   - reach_red
   - _self_
 
 name: ReachMulticolor_0to4Distractors_Dense-v1
+max_episode_steps: 25  # Agent steps: 50 simulator steps with action_repeat 2.
 instruction:
   max_length: 8  # Ids of the longest instruction (T5 ids of e.g. "reach the dark slate gray object").

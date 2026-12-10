@@ -1,12 +1,14 @@
 """The real multi_object_fetch environments through SOLD's wrapper stack (needs mujoco-py with rendering)."""
 
 import functools
+from hydra import compose, initialize_config_dir
 import numpy as np
 import pytest
 import random
 from sold import envs
 from sold.envs.from_mof import VariableDistractorsWrapper
 from sold.envs.vector import VectorEnv
+from tests.conftest import CONFIGS_DIR
 import torch
 
 pytestmark = pytest.mark.mujoco
@@ -129,10 +131,16 @@ def test_sold_trains_on_multicolor_with_static_instructions(tmp_path):
     assert sold.num_steps == 20 and (stored[:, 0] > 0).all()  # Every stored step has its episode's instruction.
 
 
-@pytest.mark.parametrize("task", ["ReachMulticolor", "PushMulticolor", "PickMulticolor"])
-def test_multicolor_episodes_last_50_agent_steps(task):
-    """Unlike ReachRed (pitfall #9), Multicolor Reach's own limit is 100 simulator steps; Push/Pick's 200 are cut."""
-    env = envs.make_env("mof", f"{task}_0to0Distractors_Dense-v1", (16, 16), 50, 2)
+@pytest.mark.parametrize(
+    "environment, agent_steps", [("reach_multicolor", 25), ("push_multicolor", 50), ("pick_multicolor", 50)]
+)
+def test_multicolor_episodes_last_their_configs_agent_steps(environment, agent_steps):
+    """ReachMulticolor's config cuts its own limit of 100 simulator steps to ReachRed's 50 (pitfall #9); Push/Pick's
+    200 are cut to 100."""
+    with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
+        cfg = compose("evaluate_sold", overrides=[f"environment@env={environment}"]).env
+    name = cfg.name.replace("0to4", "0to0")
+    env = envs.make_env("mof", name, (16, 16), cfg.max_episode_steps, cfg.action_repeat)
     try:
         env.reset()
         steps, done = 0, False
@@ -141,7 +149,7 @@ def test_multicolor_episodes_last_50_agent_steps(task):
             steps += 1
     finally:
         env.close()
-    assert steps == 50
+    assert steps == agent_steps
 
 
 def test_t5_embeddings_of_the_real_instructions():

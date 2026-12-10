@@ -5,3 +5,4 @@ defaults:
   - _self_
 
 name: PushMulticolor_0to4Distractors_Dense-v1
+max_episode_steps: 50  # Agent steps (100 simulator steps), not reach_multicolor's 25.
