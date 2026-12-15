@@ -181,8 +181,11 @@ class GaussianPredictor(Predictor):
         min_std: float = 0.1,
         max_std: float = 1.0,
         init_std: float = 2.0,
+        squash_mean: bool = False,
         **kwargs,
     ) -> None:
+        """squash_mean: squash the mean into [lower_bound, upper_bound] with tanh. False (the default, which checkpoints
+        saved before it existed get): clamp the raw mean to the bounds, then tanh (BUGS_AND_PITFALLS.md #28)."""
         super().__init__(
             max_episode_steps,
             num_slots,
@@ -197,6 +200,7 @@ class GaussianPredictor(Predictor):
             **kwargs,
         )
         self.max_std, self.min_std, self.init_std = max_std, min_std, init_std
+        self.squash_mean = squash_mean
         # Non-persistent buffers follow the module's device without changing the checkpoint keys.
         self.register_buffer("lower_bound", torch.as_tensor(lower_bound, dtype=torch.float32), persistent=False)
         self.register_buffer("upper_bound", torch.as_tensor(upper_bound, dtype=torch.float32), persistent=False)
@@ -212,9 +216,12 @@ class GaussianPredictor(Predictor):
         # Distributions in float32, also under autocast.
         x = super().forward(slots, start=start, index=index, instruction=instruction).float()
         mean_, std_ = x.chunk(2, -1)
-        mean_ = torch.clamp(mean_, self.lower_bound, self.upper_bound)
+        if self.squash_mean:
+            mean = self.lower_bound + (self.upper_bound - self.lower_bound) * (torch.tanh(mean_) + 1) / 2
+        else:
+            mean = torch.tanh(torch.clamp(mean_, self.lower_bound, self.upper_bound))
         std = (self.max_std - self.min_std) * torch.sigmoid(std_ + self.init_std) + self.min_std
-        dist = D.Normal(torch.tanh(mean_), std, validate_args=False)
+        dist = D.Normal(mean, std, validate_args=False)
         return D.Independent(dist, 1, validate_args=False)
 
 

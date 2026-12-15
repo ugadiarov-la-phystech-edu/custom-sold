@@ -22,6 +22,7 @@ import torch.nn.functional as F
 from torch.nn.utils import clip_grad_norm_
 from torch.optim import Optimizer
 from typing import Any
+import warnings
 
 
 @dataclass(frozen=True)
@@ -309,6 +310,21 @@ class SOLDModule(OnlineModule):
                 f"{source} has instructions of {instruction.shape[-1]} ids, but the model reads "
                 f"max_length={self.language['max_length']}."
             )
+
+    def restore(self, checkpoint: dict[str, Any]) -> None:
+        """OnlineModule.restore, warning when the run's actor squashes its mean otherwise than the checkpoint's did
+        (BUGS_AND_PITFALLS.md #28; checkpoints saved before squash_mean existed clamp it)."""
+        saved_actor = checkpoint.get("hyper_parameters", {}).get("actor")
+        if saved_actor is not None:
+            saved = getattr(saved_actor, "keywords", {}).get("squash_mean", False)
+            if saved != self.actor.squash_mean:
+                warnings.warn(
+                    f"The checkpoint's actor was trained with squash_mean={saved}, this run's has "
+                    f"squash_mean={self.actor.squash_mean}: its actions change wherever the raw mean is past the "
+                    "bounds (BUGS_AND_PITFALLS.md #28; set model.actor.squash_mean to keep the checkpoint's).",
+                    stacklevel=2,
+                )
+        super().restore(checkpoint)
 
     def check_replay_buffer_fields(self, fields: Fields) -> None:
         field = fields.get("instruction")

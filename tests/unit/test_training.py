@@ -2,6 +2,7 @@
 
 from collections import deque
 import copy
+import functools
 import logging
 import numpy as np
 import os
@@ -21,6 +22,7 @@ from tests.unit.test_profiling import FakeEvent
 import torch
 from types import SimpleNamespace
 from unittest import mock
+import warnings
 
 
 def test_set_seed_is_reproducible(monkeypatch):
@@ -1302,6 +1304,26 @@ def _resume_checkpoint(tiny_sold, **extra):
     return {"state_dict": tiny_sold.state_dict(), "optimizer_states": [], "num_steps": 5, "num_episodes": 1, **extra}
 
 
+@pytest.mark.parametrize(
+    "saved_keywords, run_squash_mean, warns",
+    [({}, True, True), ({"squash_mean": True}, True, False), ({"squash_mean": True}, False, True), ({}, False, False)],
+)
+def test_restore_warns_when_the_actor_squashes_its_mean_otherwise(tiny_sold, saved_keywords, run_squash_mean, warns):
+    """BUGS_AND_PITFALLS.md #28: restoring warns when squash_mean differs from the checkpoint's (missing: False)."""
+    tiny_sold.optimizers = tiny_sold.configure_optimizers()
+    tiny_sold.actor.squash_mean = run_squash_mean
+    actor = functools.partial(dict, **saved_keywords)  # Only its keywords are read.
+    checkpoint = _resume_checkpoint(
+        tiny_sold,
+        optimizer_states=[optimizer.state_dict() for optimizer in tiny_sold.optimizers],
+        hyper_parameters={"actor": actor},
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        tiny_sold.restore(checkpoint)
+    assert any("squash_mean" in str(warning.message) for warning in caught) == warns
+
+
 def test_restore_rejects_too_many_optimizer_states(tiny_sold):
     tiny_sold.optimizers = tiny_sold.configure_optimizers()
     states = [optimizer.state_dict() for optimizer in tiny_sold.optimizers] * 2
@@ -1529,6 +1551,23 @@ def test_the_success_window_is_a_hyperparameter(tmp_path):
     del checkpoint["hyper_parameters"]["success_last_n"]  # As in checkpoints of earlier versions.
     torch.save(checkpoint, path)
     assert SOLDModule.load(path, env=fakes.make_fake_env()).success_last_n == 5
+
+
+def test_squash_mean_is_saved_with_the_actor(tmp_path):
+    """BUGS_AND_PITFALLS.md #28: the actor's squash_mean is in the checkpoint's actor; checkpoints saved before it
+    existed rebuild the actor with the clamp."""
+    from sold.train_sold import SOLDModule
+    from tests.conftest import tiny_sold_kwargs
+
+    actor = functools.partial(tiny_sold_kwargs(fakes.make_fake_env())["actor"], squash_mean=True)
+    path = next(Path(fit_sold(make_tiny_sold(max_steps=10, actor=actor), tmp_path).log_dir).glob("checkpoints/*.ckpt"))
+    assert SOLDModule.load(path, env=fakes.make_fake_env()).actor.squash_mean is True
+    checkpoint = torch.load(path, weights_only=False)
+    actor = checkpoint["hyper_parameters"]["actor"]
+    keywords = {key: value for key, value in actor.keywords.items() if key != "squash_mean"}
+    checkpoint["hyper_parameters"]["actor"] = functools.partial(actor.func, *actor.args, **keywords)  # As earlier.
+    torch.save(checkpoint, path)
+    assert SOLDModule.load(path, env=fakes.make_fake_env()).actor.squash_mean is False
 
 
 # ------------------------------------------------------------------------- training success statistics

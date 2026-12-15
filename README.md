@@ -96,6 +96,9 @@ that run's `logs/version_N/replay_buffer` directory still exists; `model.save_re
 files (about 15 GB of 64x64 frames, 61 GB of 128x128 ones) next to each checkpoint, for runs whose log directory may be
 deleted. Checkpoints of older runs do not point to their buffer: rebuild its `bookkeeping.pt` with
 `scripts/rebuild_replay_buffer_bookkeeping.py` and pass the directory as `replay_buffer=DIR`.
+A resumed run rebuilds its models from the current config, so settings added since it started apply to it: e.g.
+`model.actor.squash_mean` (`BUGS_AND_PITFALLS.md` #28; resuming warns when it differs from the checkpoint's), which
+`model.actor.squash_mean=False` turns off.
 
 `model.optimization.autoencoder.warmup=True` raises SAVi's learning rate linearly from 0 over the first 300 updates
 (`warmup_updates`) of a run with `model.finetune_autoencoder=True`, fresh or resumed; it is off by default. The other

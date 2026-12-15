@@ -48,7 +48,7 @@ A fix turns it into a strict `XPASS` failure, which is the cue to remove the mar
 | 25 | Bug (fixed) | Data | `RingBufferDataset` crashes when created with predefined fields |
 | 26 | Bug | Training | The actor's entropy bonus ignores per-step discounts |
 | 27 | Bug (fixed) | Checkpoints | SAVi checkpoints saved on a GPU cannot be loaded on a CPU-only machine |
-| 28 | Bug | Actor | The actor's mean can never exceed about ±0.76 |
+| 28 | Bug (fixed) | Actor | The actor's mean can never exceed about ±0.76 |
 | 29 | Bug | Imagination | Imagined actions are not limited to the action space |
 | 30 | Bug | Dynamics | Teacher forcing lets the dynamics model see the frame it predicts |
 | 31 | Paper deviation | SAVi | Slot Attention scales by the wrong dimension |
@@ -457,9 +457,9 @@ On a machine without CUDA, `train_sold.py` and `evaluate_sold.py` fail while loa
 Items 28–37 come from `/code-review high .` with `PAPER_NOTES.md` as the specification.
 Line numbers refer to commit `d7238d5`, before the fixes.
 
-### 28. The actor's mean can never exceed about ±0.76
+### 28. The actor's mean can never exceed about ±0.76 (fixed)
 
-**Status:** open. A fix was applied and then rolled back, because it changes the behavior of existing checkpoints and runs. The bounds stay non-persistent buffers (#37).
+**Status:** fixed (uncommitted), behind the actor setting `squash_mean`. `configs/train_sold.yaml` sets `model.actor.squash_mean: True`, so new runs, and runs resumed with the current config, squash the mean as below. `GaussianPredictor`'s default is `False`: checkpoints saved without the setting rebuild their actor with the clamp, so `evaluate_sold.py` and the golden reference `tests/golden/data/sold_reach_red.pt` are unchanged. Resuming such a run with the fix warns (`SOLDModule.restore`); add `model.actor.squash_mean=False` to keep the clamp. The bounds stay non-persistent buffers (#37).
 
 `GaussianPredictor.forward` (`sold/modeling/sold/prediction.py:81-83`) clamps the raw mean to the action bounds `[-1, 1]` and then applies `tanh`.
 The mean therefore never exceeds `tanh(1) ≈ 0.76`, and its gradient is zero outside the clamp.

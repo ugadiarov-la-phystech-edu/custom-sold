@@ -251,6 +251,14 @@ def test_static_instruction_presets(preset, name, experiment, max_length, max_ep
     assert learned.model.language.embeddings == "learned"
 
 
+@pytest.mark.parametrize("preset", [None, "push_red", "reach_multicolor_s5a", "stack_onto1_fixed_shaped_s5a"])
+def test_the_actor_squashes_its_mean_by_default(preset):
+    """BUGS_AND_PITFALLS.md #28: train_sold.yaml sets squash_mean, and presets that change the actor keep it."""
+    with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
+        cfg = compose("train_sold", overrides=[] if preset is None else [f"preset={preset}"])
+    assert cfg.model.actor.squash_mean is True
+
+
 def test_stack_shaped_preset_is_the_staged_one_with_the_shaped_reward_and_2_grounding_layers():
     with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
         shaped = compose("train_sold", overrides=["preset=stack_onto1_fixed_shaped_s5a"])

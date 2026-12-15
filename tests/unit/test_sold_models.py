@@ -274,13 +274,43 @@ def test_two_hot_predictor():
     assert TwoHotPredictor(**PREDICTOR_ARGS, num_bins=41)(torch.randn(2, 3, 2, 4)).logits.shape == (2, 3, 41)
 
 
-@pytest.mark.xfail(strict=True, reason="BUGS_AND_PITFALLS.md #28: the actor's mean can never exceed about 0.76")
-def test_gaussian_predictor_mean_reaches_the_action_bounds():
-    model = GaussianPredictor(**PREDICTOR_ARGS, output_dim=2, lower_bound=[-1.0, -1.0], upper_bound=[1.0, 1.0])
+# BUGS_AND_PITFALLS.md #28 (fixed): with squash_mean the mean is squashed into the bounds, not clamped before tanh.
+def _gaussian_mean(raw, lower, upper, **kwargs):
+    """The mean of a GaussianPredictor whose raw mean outputs are raw (one per action dimension), and their
+    gradient with respect to raw."""
+    model = GaussianPredictor(**PREDICTOR_ARGS, output_dim=len(raw), lower_bound=lower, upper_bound=upper, **kwargs)
     with torch.no_grad():
-        model.mlp[-1].bias.fill_(100.0)  # A raw mean far above the upper bound.
-    mean = model(torch.randn(1, 3, 2, 4)).mean
-    assert torch.allclose(mean, torch.ones_like(mean), atol=1e-4), "the mean stops at tanh(1) ~ 0.76"
+        model.mlp[-1].weight.zero_()  # The raw outputs are the bias: the same for every input.
+        model.mlp[-1].bias.zero_()
+        model.mlp[-1].bias[: len(raw)] = torch.tensor(raw)  # The raw means; the raw stds stay 0.
+    mean = model(torch.randn(1, 3, 2, 4)).mean[0, 0]
+    (gradient,) = torch.autograd.grad(mean.sum(), model.mlp[-1].bias)
+    return mean.detach(), gradient[: len(raw)]
+
+
+def test_a_squashed_mean_is_tanh_and_reaches_the_action_bounds():
+    raw = [-100.0, -3.0, -0.4, 0.0, 0.7, 2.5, 100.0]
+    mean, _ = _gaussian_mean(raw, [-1.0] * 7, [1.0] * 7, squash_mean=True)
+    assert torch.allclose(mean, torch.tanh(torch.tensor(raw))) and mean[0] == -1.0 and mean[-1] == 1.0
+
+
+def test_a_squashed_mean_spans_asymmetric_bounds():
+    lower, upper = [0.0, -2.0], [2.0, 0.5]
+    assert torch.allclose(_gaussian_mean([0.0, 0.0], lower, upper, squash_mean=True)[0], torch.tensor([1.0, -0.75]))
+    assert torch.allclose(_gaussian_mean([50.0, -50.0], lower, upper, squash_mean=True)[0], torch.tensor([2.0, -2.0]))
+
+
+def test_a_squashed_mean_keeps_its_gradient_past_the_bounds():
+    _, gradient = _gaussian_mean([3.0, -3.0], [-1.0, -1.0], [1.0, 1.0], squash_mean=True)
+    assert torch.allclose(gradient, torch.full((2,), 1 - float(torch.tanh(torch.tensor(3.0))) ** 2))
+
+
+def test_without_squash_mean_the_mean_is_clamped_before_tanh():
+    """The default, as checkpoints saved before squash_mean existed rebuild their actor: the mean stops at tanh(1)
+    and gets no gradient past the bounds."""
+    mean, gradient = _gaussian_mean([3.0, -3.0, 0.5], [-1.0] * 3, [1.0] * 3)
+    expected = torch.tanh(torch.tensor([1.0, -1.0, 0.5]))
+    assert torch.allclose(mean, expected) and gradient[:2].tolist() == [0.0, 0.0] and gradient[2] > 0
 
 
 @pytest.mark.xfail(
