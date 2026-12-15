@@ -1,0 +1,9 @@
+# stack_onto1_fixed with the LiftRamp reward (multi-object-fetch-with-text branch stack-shaped-reward): Shaped's stages,
+# but grasping the block on the table pays 0.15 and its first 3 cm of lift 0.25 more, so a grasped block is worth
+# lifting; reaching pays up to 0.1, carrying it to the base and lowering it onto the base's centre up to 0.2 more (0.6
+# in all), releasing it on the base 0.9 and the block placed 1.0.
+defaults:
+  - stack_onto1_fixed_shaped
+  - _self_
+
+name: StackOnto1Fixed_0to4Distractors_LiftRamp-v1

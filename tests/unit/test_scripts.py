@@ -261,7 +261,12 @@ def test_the_actor_squashes_its_mean_by_default(preset):
 
 @pytest.mark.parametrize(
     "preset, end_on_drop",
-    [("stack_onto1_fixed_s5a", False), ("stack_onto1_fixed_shaped_s5a", False), ("push_red", None)],
+    [
+        ("stack_onto1_fixed_s5a", False),
+        ("stack_onto1_fixed_shaped_s5a", False),
+        ("stack_onto1_fixed_liftramp_s5a", False),
+        ("push_red", None),
+    ],
 )
 def test_stack_episodes_run_on_after_a_drop(preset, end_on_drop):
     """Stack environments keep an episode going at reward 0 after a block falls off the table; others keep
@@ -286,6 +291,20 @@ def test_stack_shaped_preset_is_the_staged_one_with_the_shaped_reward_and_2_grou
             ],
         )
     assert shaped == staged
+
+
+def test_stack_liftramp_preset_is_the_shaped_one_with_the_liftramp_reward():
+    with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
+        liftramp = compose("train_sold", overrides=["preset=stack_onto1_fixed_liftramp_s5a"])
+        shaped = compose(
+            "train_sold",
+            overrides=[
+                "preset=stack_onto1_fixed_shaped_s5a",
+                "experiment=stack_onto1_fixed_liftramp_4layers_savi8_s5a_ground2",
+                "model.env.name=StackOnto1Fixed_0to4Distractors_LiftRamp-v1",
+            ],
+        )
+    assert liftramp == shaped
 
 
 @pytest.mark.parametrize(

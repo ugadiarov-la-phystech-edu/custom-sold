@@ -198,6 +198,26 @@ def test_static_instruction_of_stack_episodes():
         env.close()
 
 
+def test_stack_liftramp_environment_through_sold_wrappers():
+    """configs/environment/stack_onto1_fixed_liftramp.yaml's env (needs multi-object-fetch-with-text with LiftRamp)."""
+    import gym
+
+    pytest.importorskip("multi_object_fetch")  # Registers the envs.
+    if "StackOnto1Fixed_0Distractors_LiftRamp-v1" not in gym.envs.registry.env_specs:
+        pytest.skip("this multi_object_fetch has no LiftRamp reward")
+    with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
+        name = compose("train_sold", overrides=["preset=stack_onto1_fixed_liftramp_s5a"]).model.env.name
+    env = envs.make_env("mof", name, (16, 16), 50, 2)
+    try:
+        env.reset()
+        for _ in range(3):
+            _, reward, _, info = env.step(torch.zeros(env.action_space.shape))
+            assert 0.0 <= reward <= 2.0 and "dropped" in info  # The LiftRamp reward, of 2 simulator steps.
+        assert env.unwrapped.reward_type == "LiftRamp"
+    finally:
+        env.close()
+
+
 def _stack_episode_with_object0_off_the_table(**kwargs):
     """The rewards of a StackOnto1Fixed Shaped episode whose block is moved off the table at the start."""
     env = envs.make_env("mof", "StackOnto1Fixed_0to0Distractors_Shaped-v1", (16, 16), 50, 2, **kwargs)

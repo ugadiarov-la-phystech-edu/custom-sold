@@ -191,6 +191,7 @@ frozen T5-small encoder outputs of the whole sentence, cached by multi_object_fe
 python train_sold.py preset=reach_multicolor_s5a   # Also push_multicolor_s5a and pick_multicolor_s5a.
 python train_sold.py preset=stack_onto1_fixed_s5a  # StackOnto1Fixed with the Staged reward.
 python train_sold.py preset=stack_onto1_fixed_shaped_s5a  # The Shaped reward and 2 grounding layers.
+python train_sold.py preset=stack_onto1_fixed_liftramp_s5a  # Shaped's, with a steep ramp over the first 3 cm of lift.
 # Vision-only baseline: switch off the instruction and the heads' language together, under its own experiment name.
 python train_sold.py preset=reach_multicolor_s5a model.env.instruction=null model.language=null \
     experiment=reach_multicolor_4layers_savi7_vision

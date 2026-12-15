@@ -1,0 +1,8 @@
+# @package _global_
+# stack_onto1_fixed_shaped_s5a with the LiftRamp reward instead of the Shaped one (needs multi-object-fetch-with-text
+# branch stack-shaped-reward with LiftRamp): the first 3 cm of lift pay most, so the agent lifts the grasped block.
+defaults:
+  - stack_onto1_fixed_shaped_s5a
+  - override /environment@model.env: stack_onto1_fixed_liftramp
+
+experiment: stack_onto1_fixed_liftramp_4layers_savi8_s5a_ground2
