@@ -10,6 +10,7 @@ import pytest
 import random
 from sold.data.ring_buffer import RingBufferDataset
 from sold.envs.vector import SingleEnv
+from sold.envs.wrappers.action_repeat import SIMULATOR_SUCCESSES
 from sold.utils import training
 from sold.utils.episode_runner import EpisodeRunner, EpisodeSuccess, average_success_metrics
 from sold.utils.profiling import Timings
@@ -240,6 +241,51 @@ def test_the_last_n_window():
     assert short["last_n_mean_success"] == short["mean_success"] == pytest.approx(2 / 3)
 
 
+def _repeated_episode_success(simulator_successes, last_n=5):
+    """The metrics of an episode with an action repeat: each step reports the successes of its simulator steps, and
+    its own success is the last one's."""
+    tracker = EpisodeSuccess(last_n)
+    for successes in simulator_successes:
+        tracker.add({"success": successes[-1], SIMULATOR_SUCCESSES: successes})
+    return tracker.metrics()
+
+
+@pytest.mark.parametrize(
+    "last_n, expected",
+    [(1, 0.0), (3, 0.0), (4, 0.25), (5, 0.4), (6, 1 / 3), (12, 1 / 3)],
+)
+def test_the_last_n_window_counts_simulator_steps(last_n, expected):
+    # Simulator steps: F T | T F | F F; the last one is unsuccessful.
+    metrics = _repeated_episode_success([[False, True], [True, False], [False, False]], last_n)
+    assert metrics["last_n_mean_success"] == pytest.approx(expected)
+    assert metrics["last_step_success"] == 0.0 and metrics["mean_success"] == pytest.approx(2 / 6)
+    assert metrics["max_success"] == 1.0
+    # Successful only at a simulator step that ends no agent step: mean_success and max_success still see it.
+    assert _repeated_episode_success([[True, False], [False, False]], 1) == dict(
+        last_step_success=0.0, mean_success=0.25, last_n_mean_success=0.0, max_success=1.0
+    )
+
+
+def test_simulator_step_successes_of_none_count_as_unsuccessful():
+    metrics = _repeated_episode_success([[None, True], [True, None]], last_n=3)
+    assert metrics == pytest.approx(dict(mean_success=0.5, last_n_mean_success=2 / 3, max_success=1.0))
+    assert _repeated_episode_success([[None, None], [None, None]]) == {}
+    # Reported at an earlier simulator step only: no last_step_success, but the others.
+    assert _repeated_episode_success([[False, None]]) == dict(
+        mean_success=0.0, last_n_mean_success=0.0, max_success=0.0
+    )
+
+
+def test_max_success_bounds_last_n_mean_success_over_simulator_steps():
+    rng = np.random.default_rng(1)
+    for _ in range(200):
+        steps = [[bool(r < 0.3) for r in rng.random(int(rng.integers(1, 4)))] for _ in range(int(rng.integers(1, 15)))]
+        metrics = _repeated_episode_success(steps, int(rng.integers(1, 10)))
+        assert all(0.0 <= value <= 1.0 for value in metrics.values())
+        assert metrics["max_success"] >= max(metrics["mean_success"], metrics["last_n_mean_success"])
+        assert metrics["max_success"] == float(any(any(successes) for successes in steps))
+
+
 def test_a_success_of_none_is_no_report():
     tracker = EpisodeSuccess(2)
     for info in [{"success": None}, {"success": True}, {"success": None}]:
@@ -339,6 +385,16 @@ def test_played_episodes_use_the_last_n_steps(last_n, expected):
     runner = _success_runner([1, 1, -1, -1, -1, 1], max_episode_steps=6)
     episode = runner.play_episode("eval", success_last_n=last_n)
     assert episode["success_metrics"]["last_n_mean_success"] == pytest.approx(expected)
+
+
+def test_played_episodes_count_simulator_steps_in_the_window():
+    runner = _success_runner([0.3, 1, -1, -1], max_episode_steps=4, action_repeat=2)
+    # x per simulator step: 0.03 0.06 | 0.16 0.26 | 0.16 0.06 | -0.04 -0.14; successful above 0.05.
+    episode = runner.play_episode("eval", success_last_n=5)
+    assert len(episode["reward"]) == 4
+    assert episode["success_metrics"] == pytest.approx(
+        dict(last_step_success=0.0, mean_success=5 / 8, last_n_mean_success=3 / 5, max_success=1.0)
+    )
 
 
 def test_played_episodes_of_unequal_lengths_have_their_own_windows():

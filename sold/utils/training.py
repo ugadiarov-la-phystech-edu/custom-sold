@@ -142,7 +142,7 @@ class OnlineModule(nn.Module, ABC):
             async_updates (bool): Run the updates while the environments step (collect_while_updating) instead of
                 after each round of update_freq steps; the updates per environment step stay the same.
             success_last_n (int): Window of the episodes' last_n_mean_success, their mean success over their last
-                success_last_n steps (see EpisodeSuccess).
+                success_last_n simulator steps (see EpisodeSuccess).
         """
         EpisodeSuccess(success_last_n)  # Checks the window.
         super().__init__()

@@ -2,11 +2,12 @@ from collections import defaultdict, deque
 from collections.abc import Callable, Sequence
 import operator
 from sold.envs.vector import check_indices
+from sold.envs.wrappers.action_repeat import SIMULATOR_SUCCESSES
 from sold.utils.profiling import Timings
 import torch
 from typing import Any
 
-DEFAULT_SUCCESS_LAST_N = 5  # Window of the episodes' last_n_mean_success (EpisodeSuccess).
+DEFAULT_SUCCESS_LAST_N = 5  # Simulator steps in the episodes' last_n_mean_success window (EpisodeSuccess).
 
 
 class EpisodeRunner:
@@ -158,8 +159,8 @@ class EpisodeRunner:
         length, the environments play in lockstep, as rounds of num_envs episodes.
 
         Each episode has the observations, rewards, "success_metrics" (EpisodeSuccess.metrics with a window of
-        success_last_n steps: none if its environment reports no "success" in its infos) and, with render (one
-        environment only), a frame after every reset and step under "rendered".
+        success_last_n simulator steps: none if its environment reports no "success" in its infos) and, with render
+        (one environment only), a frame after every reset and step under "rendered".
         """
         EpisodeSuccess(success_last_n)  # Checks the window before any episode starts.
         self._check_idle()
@@ -221,10 +222,13 @@ class EpisodeRunner:
 
 class EpisodeSuccess:
     """An episode's success, step by step (add each step's info): metrics() are its success at the last step, the
-    fraction of its steps that are successful (mean_success), that fraction over its last last_n steps (all of them
-    if it is shorter: last_n_mean_success) and whether any step was successful (max_success). Steps whose info reports
-    no "success" (or None) count as unsuccessful; an episode none of whose steps reports one has no metrics, and one
-    whose last step reports none has no last_step_success. One tracker per episode: start a new one at every reset."""
+    fraction of its simulator steps that are successful (mean_success), that fraction over its last last_n simulator
+    steps (all of them if it is shorter: last_n_mean_success) and whether any simulator step was successful
+    (max_success).
+    Simulator steps are those an info lists under SIMULATOR_SUCCESSES (ActionRepeat); an info without them is one
+    simulator step, its own success. Steps and simulator steps that report no "success" (or None) count as
+    unsuccessful; an episode none of whose steps reports one has no metrics, and one whose last step reports none has
+    no last_step_success. One tracker per episode: start a new one at every reset."""
 
     def __init__(self, last_n: int) -> None:
         try:  # A whole number of steps (an int or numpy integer, not a bool), at least one.
@@ -233,19 +237,20 @@ class EpisodeSuccess:
             valid = False
         if not valid:
             raise ValueError(f"The last_n window needs a whole number of steps, at least one, got {last_n!r}.")
-        self.num_steps = self.num_successes = 0
+        self.num_steps = self.num_successes = 0  # Simulator steps.
         self.reported = False
         self.last: bool | None = None  # The last step's success, if it reported one.
-        self.recent: deque[bool] = deque(maxlen=last_n)
+        self.recent: deque[bool] = deque(maxlen=last_n)  # The last simulator steps' successes.
 
     def add(self, info: dict[str, Any]) -> None:
         value = info.get("success")
         self.last = None if value is None else bool(value)
-        success = bool(self.last)
-        self.reported |= self.last is not None
-        self.num_steps += 1
-        self.num_successes += success
-        self.recent.append(success)
+        simulator = info.get(SIMULATOR_SUCCESSES, [value])
+        self.reported |= any(success is not None for success in simulator)  # The last one is value.
+        successes = [bool(success) for success in simulator]
+        self.num_steps += len(successes)
+        self.num_successes += sum(successes)
+        self.recent.extend(successes)
 
     def metrics(self) -> dict[str, float]:
         if not self.reported:

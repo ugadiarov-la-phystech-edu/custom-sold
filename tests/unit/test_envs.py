@@ -6,7 +6,7 @@ import numpy as np
 import os
 import pytest
 from sold import envs
-from sold.envs.wrappers.action_repeat import ActionRepeat
+from sold.envs.wrappers.action_repeat import SIMULATOR_SUCCESSES, ActionRepeat
 from sold.envs.wrappers.pixels import Pixels
 from sold.envs.wrappers.time_limit import TimeLimit
 from sold.envs.wrappers.to_tensor import ToTensor
@@ -29,6 +29,38 @@ def test_action_repeat_accumulates_reward_and_stops_on_done():
     assert reward == pytest.approx((1 - abs(0.1 - 0.5) * 2) + (1 - abs(0.2 - 0.5) * 2))
     _, _, done, _ = env.step(np.ones(2))
     assert env.unwrapped.t == 3 and done  # Stopped after one repeat.
+
+
+def test_action_repeat_reports_the_success_of_every_simulator_step():
+    env = ActionRepeat(fakes.FakePixelEnv(episode_length=3), action_repeat=2)
+    env.reset()
+    _, _, _, info = env.step(np.array([0.3, 0.0]))  # x: 0.03, then 0.06 (successful above 0.05).
+    assert info["success"] is True and info[SIMULATOR_SUCCESSES] == [False, True]
+    _, _, done, info = env.step(np.array([-1.0, 0.0]))  # x: -0.04, and the episode ends after one repeat.
+    assert done and info["success"] is False and info[SIMULATOR_SUCCESSES] == [False]
+
+
+def test_action_repeat_keeps_unreported_simulator_steps(monkeypatch):
+    inner = fakes.FakePixelEnv()
+    original_step = inner.step
+
+    def step(action):  # Reports success at even simulator steps only.
+        obs, reward, done, info = original_step(action)
+        return obs, reward, done, info if inner.t % 2 == 0 else {}
+
+    monkeypatch.setattr(inner, "step", step)
+    env = ActionRepeat(inner, action_repeat=3)
+    env.reset()
+    assert env.step(np.ones(2))[3][SIMULATOR_SUCCESSES] == [None, True, None]
+
+
+def test_action_repeat_adds_no_simulator_successes_without_success_reports(monkeypatch):
+    inner = fakes.FakePixelEnv()
+    original_step = inner.step
+    monkeypatch.setattr(inner, "step", lambda action: original_step(action)[:3] + ({"other": 1},))
+    env = ActionRepeat(inner, action_repeat=2)
+    env.reset()
+    assert env.step(np.ones(2))[3] == {"other": 1}
 
 
 def test_time_limit_truncates_and_resets():

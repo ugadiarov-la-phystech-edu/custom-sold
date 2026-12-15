@@ -159,14 +159,16 @@ which will log performance metrics and visualizations for the given checkpoints.
 Where the environment reports `info["success"]` (multi_object_fetch, Language-Table), training and evaluation episodes
 are logged with four success metrics (`train/*` and `eval/*`), each the mean over the episodes that have it:
 - `last_step_success`: success at the episode's last step;
-- `mean_success`: the fraction of its steps that are successful;
-- `last_n_mean_success`: that fraction over its last `model.success_last_n` steps (default 5; all its steps if it is
-  shorter): whether the task is achieved and kept at the end;
-- `max_success`: 1 if any of its steps is successful: whether the task was achieved at all.
+- `mean_success`: the fraction of its simulator steps that are successful;
+- `last_n_mean_success`: the fraction of its last `model.success_last_n` simulator steps that are successful (default
+  5; all of them if it is shorter): whether the task is achieved and kept at the end;
+- `max_success`: 1 if any of its simulator steps is successful: whether the task was achieved at all.
 
-Steps are agent steps: each reports the success of the last of its `action_repeat` simulator steps (a success at an
-earlier one is not seen); steps that report no success count as unsuccessful, and episodes none of whose steps reports
-one have none of the metrics.
+An agent step's success is that of the last of its `action_repeat` simulator steps; `ActionRepeat` also lists each
+simulator step's success in `info["simulator_successes"]`, which `mean_success`, `last_n_mean_success` and
+`max_success` count.
+Steps that report no success count as unsuccessful, and episodes none of whose steps reports one have none of the
+metrics.
 `evaluate_sold.py` writes the same metrics, their per-episode values (`episode_mean_successes`,
 `episode_last_n_mean_successes`, `episode_max_successes`) and the window it used (`success_last_n`: the checkpoint's,
 unless `success_last_n=...` is given).
