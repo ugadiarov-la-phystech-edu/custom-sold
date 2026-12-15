@@ -1,8 +1,10 @@
 from collections.abc import Callable
+import functools
 import gym
 import numpy as np
 import random
 from sold.envs.from_gym import make_env as make_gym_env
+from sold.envs.wrappers.continue_after_drop import ContinueAfterDrop
 
 
 class VariableDistractorsWrapper(gym.Wrapper):
@@ -33,8 +35,15 @@ class VariableDistractorsWrapper(gym.Wrapper):
 
 
 def make_env(
-    name: str, image_size: tuple[int, int], max_episode_steps: int, action_repeat: int, seed: int | None = None
+    name: str,
+    image_size: tuple[int, int],
+    max_episode_steps: int,
+    action_repeat: int,
+    seed: int | None = None,
+    end_on_drop: bool = True,
+    dropped_reward: float = 0.0,
 ):
+    """end_on_drop=False: episodes go on at dropped_reward after a block falls off the table (ContinueAfterDrop)."""
     # Register MOF environments and parse the number of distractors.
     import multi_object_fetch  # noqa: F401  (registers the environments with gym)
 
@@ -45,8 +54,10 @@ def make_env(
         for num_distractors in range(min_distractors, max_distractors + 1)
     }
 
+    wrap = None if end_on_drop else functools.partial(ContinueAfterDrop, reward=dropped_reward)
+
     def make_variant(variant: str) -> gym.Env:
         variant_seed = None if seed is None else seed + env_names[variant]  # Different seed per variant.
-        return make_gym_env(variant, image_size, max_episode_steps, action_repeat, variant_seed)
+        return make_gym_env(variant, image_size, max_episode_steps, action_repeat, variant_seed, wrap)
 
     return VariableDistractorsWrapper(list(env_names), make_variant)

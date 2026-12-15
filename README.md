@@ -110,7 +110,7 @@ By default 8 environments are stepped in parallel, each in its own process, with
 python train_sold.py preset=push_red num_envs=1
 ```
 The number of updates per environment step stays the same, so runs remain comparable. Each environment ends its episodes
-on its own (e.g. multi_object_fetch's Stack tasks end early when a block falls) and starts a new one at once; step
+on its own (e.g. when a multi_object_fetch simulation becomes unstable) and starts a new one at once; step
 counts count only the environments stepped, and the episode statistics (`train/episode_return`, the success metrics
 below, ...) are logged once N episodes have ended. When an evaluation is due (every `eval_freq` env steps), the
 environments finish their episodes first, waiting for each other, so that the evaluation and its checkpoint come with
@@ -189,7 +189,7 @@ frozen T5-small encoder outputs of the whole sentence, cached by multi_object_fe
 `model.language.embeddings=learned` uses learned embeddings of the ids instead.
 ```bash
 python train_sold.py preset=reach_multicolor_s5a   # Also push_multicolor_s5a and pick_multicolor_s5a.
-python train_sold.py preset=stack_onto1_fixed_s5a  # StackOnto1Fixed with the Staged reward; episodes can end early.
+python train_sold.py preset=stack_onto1_fixed_s5a  # StackOnto1Fixed with the Staged reward.
 python train_sold.py preset=stack_onto1_fixed_shaped_s5a  # The Shaped reward and 2 grounding layers.
 # Vision-only baseline: switch off the instruction and the heads' language together, under its own experiment name.
 python train_sold.py preset=reach_multicolor_s5a model.env.instruction=null model.language=null \
@@ -198,6 +198,10 @@ python evaluate_sold.py environment@env=reach_multicolor checkpoint_path=PATH_TO
 ```
 After each evaluation, the figure `reward_predictor_grounding` shows which slots the instruction's word pieces (rows)
 attend to, the null token last.
+
+In the Stack tasks a block falling off the table ends multi_object_fetch's episode; their environment configs set
+`end_on_drop: False`, so the episode goes on to its time limit at `dropped_reward` (0) per simulator step instead. It is
+then stored (an episode shorter than `sequence_length` is not), and the world model learns what the drop costs.
 
 ### Language-Table
 [Language-Table](https://github.com/google-research/language-table) in the fork

@@ -104,9 +104,27 @@ class FakeInstructionEnv(FakePixelEnv):
         return obs, reward, done, info
 
 
-for env_id, entry_point in [("FakePixel-v0", "FakePixelEnv"), ("FakeInstruction-v0", "FakeInstructionEnv")]:
+class FakeDroppingEnv(FakePixelEnv):
+    """FakePixelEnv ended from step drop_at by a drop (info["dropped"]) and at step unstable_at by an unstable
+    simulation (info["unstable"]). FakeDropping-v0 has gym's time limit of 10 steps."""
+
+    def __init__(self, drop_at: int = 3, unstable_at: int | None = None, **kwargs) -> None:
+        super().__init__(episode_length=1000, **kwargs)
+        self.drop_at, self.unstable_at = drop_at, unstable_at
+
+    def step(self, action):
+        obs, reward, _, info = super().step(action)
+        dropped, unstable = self.t >= self.drop_at, self.t == self.unstable_at
+        return obs, reward, dropped or unstable, {**info, "dropped": dropped, "unstable": unstable}
+
+
+for env_id, entry_point, max_episode_steps in [
+    ("FakePixel-v0", "FakePixelEnv", None),
+    ("FakeInstruction-v0", "FakeInstructionEnv", None),
+    ("FakeDropping-v0", "FakeDroppingEnv", 10),
+]:
     if env_id not in gym.envs.registry.env_specs:
-        gym.register(id=env_id, entry_point=f"tests.fakes:{entry_point}")
+        gym.register(id=env_id, entry_point=f"tests.fakes:{entry_point}", max_episode_steps=max_episode_steps)
 
 
 def make_fake_env(

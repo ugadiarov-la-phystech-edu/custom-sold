@@ -15,18 +15,22 @@ def make_env(
     action_repeat: int,
     seed: int | None = None,
     instruction: Mapping[str, Any] | None = None,
+    end_on_drop: bool = True,
+    dropped_reward: float = 0.0,
 ) -> gym.Env:
     """instruction: the StaticInstruction arguments (e.g. {max_length: 8}), for the gym, mof and language_table
-    suites."""
+    suites. end_on_drop, dropped_reward: see sold.envs.from_mof.make_env (mof suite)."""
     if instruction and suite not in ("gym", "mof", "language_table"):
         raise ValueError(f"Instructions need the gym, mof or language_table suite, got {suite!r}.")
+    if not end_on_drop and suite != "mof":
+        raise ValueError(f"end_on_drop=False needs the mof suite, got {suite!r}.")
     os.environ["MUJOCO_GL"] = "egl"  # MuJoCo rendering backend; set before importing a MuJoCo suite.
     if suite == "gym":
         env = make_gym_env(name, image_size, max_episode_steps, action_repeat, seed)
     elif suite == "mof":
         from sold.envs.from_mof import make_env as make_mof_env
 
-        env = make_mof_env(name, image_size, max_episode_steps, action_repeat, seed)
+        env = make_mof_env(name, image_size, max_episode_steps, action_repeat, seed, end_on_drop, dropped_reward)
     elif suite == "language_table":
         from sold.envs.from_language_table import make_env as make_language_table_env
 

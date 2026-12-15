@@ -196,3 +196,32 @@ def test_static_instruction_of_stack_episodes():
             assert 0.0 <= reward <= 2.0 and "dropped" in info  # The Staged reward, of 2 simulator steps.
     finally:
         env.close()
+
+
+def _stack_episode_with_object0_off_the_table(**kwargs):
+    """The rewards of a StackOnto1Fixed Shaped episode whose block is moved off the table at the start."""
+    env = envs.make_env("mof", "StackOnto1Fixed_0to0Distractors_Shaped-v1", (16, 16), 50, 2, **kwargs)
+    try:
+        env.reset()
+        stack = env.unwrapped
+        qpos = stack.sim.data.get_joint_qpos("object0:joint").copy()
+        qpos[:3] = [1.9, 0.75, stack.height_offset - 0.2]  # Beyond the table's edge, below its top.
+        stack.sim.data.set_joint_qpos("object0:joint", qpos)
+        stack.sim.forward()
+        rewards, done = [], False
+        while not done:
+            _, reward, done, info = env.step(torch.zeros(env.action_space.shape))
+            assert info["dropped"] and not info["unstable"]
+            rewards.append(reward)
+        return rewards
+    finally:
+        env.close()
+
+
+def test_stack_episodes_end_when_a_block_falls_off_the_table():
+    assert len(_stack_episode_with_object0_off_the_table()) == 1
+
+
+def test_stack_episodes_run_on_at_the_dropped_reward():
+    rewards = _stack_episode_with_object0_off_the_table(end_on_drop=False, dropped_reward=-0.25)
+    assert rewards == [-0.5] * 50  # 2 simulator steps per agent step, until the time limit.

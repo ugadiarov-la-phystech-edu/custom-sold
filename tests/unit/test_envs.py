@@ -1,5 +1,6 @@
 """envs: wrappers, make_env for every suite, multi_object_fetch distractor sampling, dm_control adapters."""
 
+import functools
 import gym
 import importlib
 import numpy as np
@@ -7,6 +8,7 @@ import os
 import pytest
 from sold import envs
 from sold.envs.wrappers.action_repeat import SIMULATOR_SUCCESSES, ActionRepeat
+from sold.envs.wrappers.continue_after_drop import ContinueAfterDrop
 from sold.envs.wrappers.pixels import Pixels
 from sold.envs.wrappers.time_limit import TimeLimit
 from sold.envs.wrappers.to_tensor import ToTensor
@@ -139,7 +141,7 @@ def test_make_env_mof_suite(monkeypatch):
 
     created = []
 
-    def fake_make_gym_env(name, image_size, max_episode_steps, action_repeat, seed):
+    def fake_make_gym_env(name, image_size, max_episode_steps, action_repeat, seed, wrap=None):
         created.append((name, image_size, max_episode_steps, action_repeat, seed))
         return Pixels(TimeLimit(fakes.FakePixelEnv(), max_episode_steps), image_size)
 
@@ -158,6 +160,75 @@ def test_make_env_mof_suite(monkeypatch):
     assert all(inner.unwrapped.closed for inner in wrapper.envs.values())
 
 
+def _run_episode(env, max_steps: int = 100):
+    """The rewards and dones of an episode stepped until done (at most max_steps)."""
+    env.reset()
+    rewards, dones = [], []
+    while not (dones and dones[-1]) and len(dones) < max_steps:
+        _, reward, done, _ = env.step(np.ones(2, np.float32))  # FakePixelEnv pays 0 at its start position.
+        rewards.append(reward)
+        dones.append(done)
+    return rewards, dones
+
+
+def test_a_drop_ends_the_episode_without_continue_after_drop():
+    rewards, dones = _run_episode(gym.make("FakeDropping-v0", drop_at=3))
+    assert len(rewards) == 3 and dones[-1] and rewards[-1] != 0.0
+
+
+def test_continue_after_drop_runs_on_at_its_reward_until_gyms_time_limit():
+    env = ContinueAfterDrop(gym.make("FakeDropping-v0", drop_at=3), reward=-0.5)
+    rewards, dones = _run_episode(env)
+    # From the dropping step on, until gym's time limit (FakeDropping-v0's 10 steps).
+    assert len(rewards) == 10 and dones == [False] * 9 + [True]
+    assert rewards[2:] == [-0.5] * 8 and all(reward > 0 for reward in rewards[:2])
+    rewards, _ = _run_episode(env)  # A reset clears the drop.
+    assert all(reward > 0 for reward in rewards[:2]) and rewards[2] == -0.5
+
+
+def test_continue_after_drop_still_ends_unstable_episodes():
+    rewards, dones = _run_episode(ContinueAfterDrop(gym.make("FakeDropping-v0", drop_at=2, unstable_at=5)))
+    assert len(rewards) == 5 and dones[-1] and rewards[0] > 0 and rewards[1:] == [0.0] * 4
+
+
+def test_continue_after_drop_without_a_time_limit_runs_on():
+    rewards, dones = _run_episode(ContinueAfterDrop(fakes.FakeDroppingEnv(drop_at=1)), max_steps=30)
+    assert len(rewards) == 30 and not any(dones) and rewards == [0.0] * 30
+
+
+def test_continue_after_drop_under_action_repeat_and_our_time_limit():
+    from sold.envs.from_gym import make_env
+
+    env = make_env("FakeDropping-v0", (8, 8), 4, 2, wrap=functools.partial(ContinueAfterDrop, reward=0.0))
+    rewards, dones = _run_episode(env)
+    # Simulator steps 1-2 pay; the drop at step 3 zeroes steps 3-8; our TimeLimit ends the episode at agent step 4.
+    assert rewards[0] > 0 and rewards[1:] == [0.0] * 3 and dones == [False] * 3 + [True]
+
+
+def test_make_env_mof_suite_continues_after_drops_when_asked(monkeypatch):
+    import sold.envs.from_mof as from_mof
+
+    wraps = []
+
+    def fake_make_gym_env(name, image_size, max_episode_steps, action_repeat, seed, wrap=None):
+        wraps.append(wrap)
+        return Pixels(fakes.FakePixelEnv(), image_size)
+
+    monkeypatch.setattr(from_mof, "make_gym_env", fake_make_gym_env)
+    envs.make_env("mof", "StackOnto1Fixed_0to0Distractors_Shaped-v1", (8, 8), 50, 2)
+    envs.make_env(
+        "mof", "StackOnto1Fixed_0to0Distractors_Shaped-v1", (8, 8), 50, 2, end_on_drop=False, dropped_reward=-0.1
+    )
+    assert wraps[0] is None
+    wrapped = wraps[1](gym.make("FakeDropping-v0"))
+    assert isinstance(wrapped, ContinueAfterDrop) and wrapped.reward == -0.1
+
+
+def test_make_env_rejects_end_on_drop_outside_the_mof_suite():
+    with pytest.raises(ValueError, match="end_on_drop"):
+        envs.make_env("gym", "FakePixel-v0", (8, 8), 5, 1, end_on_drop=False)
+
+
 def test_make_env_mof_suite_without_seed(monkeypatch):
     import sold.envs.from_mof as from_mof
 
@@ -165,7 +236,7 @@ def test_make_env_mof_suite_without_seed(monkeypatch):
     monkeypatch.setattr(
         from_mof,
         "make_gym_env",
-        lambda name, size, steps, repeat, seed: (seeds.append(seed), Pixels(fakes.FakePixelEnv(), size))[1],
+        lambda name, size, steps, repeat, seed, wrap: (seeds.append(seed), Pixels(fakes.FakePixelEnv(), size))[1],
     )
     envs.make_env("mof", "PushRed_2to2Distractors_Dense-v1", (8, 8), 50, 2)
     assert seeds == [None]
@@ -213,7 +284,7 @@ def test_distractor_wrapper_does_not_leak_environments(monkeypatch):
 
     created = []
 
-    def fake_make_gym_env(name, image_size, max_episode_steps, action_repeat, seed):
+    def fake_make_gym_env(name, image_size, max_episode_steps, action_repeat, seed, wrap=None):
         created.append(fakes.FakePixelEnv())
         return Pixels(created[-1], image_size)
 
