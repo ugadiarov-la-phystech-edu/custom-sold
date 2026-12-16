@@ -1,0 +1,7 @@
+# @package _global_
+# language_table_block4_s5a with the scaled dense reward (configs/environment/language_table_block4_scaled.yaml).
+defaults:
+  - language_table_block4_s5a
+  - override /environment@model.env: language_table_block4_scaled
+
+experiment: language_table_block4_fixed_scaleddense_4layers_s5a

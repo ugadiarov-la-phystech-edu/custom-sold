@@ -1,10 +1,10 @@
 """Language-Table (github.com/google-research/language-table; the fork github.com/AntoninaKOR/language-table, branch
-dense-fixed-target, adds the dense block2block reward and fixed targets) as a SOLD environment.
+dense-fixed-target, adds the dense and scaled dense block2block rewards and fixed targets) as a SOLD environment.
 
 Episodes have a fixed length, as multi_object_fetch's: Language-Table ends an episode only on success, which here is
 info["success"] instead, and the time limit ends it. Names are
-{Block4|Block8|NChooseK}_{BlockToBlock|DenseBlockToBlock} with an optional _FixedTarget (the block to push the other one
-to cannot move), e.g. Block4_DenseBlockToBlock_FixedTarget.
+{Block4|Block8|NChooseK}_{BlockToBlock|DenseBlockToBlock|ScaledDenseBlockToBlock} with an optional _FixedTarget (the
+block to push the other one to cannot move), e.g. Block4_DenseBlockToBlock_FixedTarget.
 
 Actions are in [-1, 1], as multi_object_fetch's (SOLD's actor has std bounds for such ranges), scaled to
 Language-Table's (+-0.1 m moves of the arm's target). As in multi_object_fetch, info["success"] is the success of the
@@ -27,6 +27,7 @@ BLOCK_MODES = {"Block4": "BLOCK_4", "Block8": "BLOCK_8", "NChooseK": "N_CHOOSE_K
 REWARDS = {
     "BlockToBlock": ("block2block", "BlockToBlockReward"),
     "DenseBlockToBlock": ("block2block_dense", "DenseBlockToBlockReward"),
+    "ScaledDenseBlockToBlock": ("block2block_dense", "ScaledDenseBlockToBlockReward"),
 }
 CONTROL_FREQUENCY = 10.0  # Language-Table's default: an environment step advances the simulation by 0.1 s.
 

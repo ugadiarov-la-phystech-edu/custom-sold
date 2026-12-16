@@ -445,6 +445,22 @@ def test_language_table_preset():
     assert learned.model.language.embeddings == "learned"
 
 
+def test_language_table_scaled_preset_is_the_dense_one_with_the_scaled_reward():
+    with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
+        scaled = compose("train_sold", overrides=["preset=language_table_block4_scaled_s5a"])
+        dense = compose(
+            "train_sold",
+            overrides=[
+                "preset=language_table_block4_s5a",
+                "experiment=language_table_block4_fixed_scaleddense_4layers_s5a",
+                "model.env.name=Block4_ScaledDenseBlockToBlock_FixedTarget",
+            ],
+        )
+        evaluate = compose("evaluate_sold", overrides=["environment@env=language_table_block4_scaled"]).env
+    assert scaled == dense
+    assert scaled.model.env == evaluate  # Training and evaluation share the environment config.
+
+
 def test_the_readme_records_language_table_datasets_at_the_environments_image_size():
     """generate_dataset.py has its own env config (64x64 by default), so the README's command for the Language-Table
     SAVi dataset must pass the size of SOLD's frames: a SAVi trained at another size cannot encode them."""

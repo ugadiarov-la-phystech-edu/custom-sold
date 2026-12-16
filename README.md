@@ -215,9 +215,9 @@ pip install --no-deps -e PATH_TO/language-table  # Its other requirements are fo
 ```
 (its environment's other imports, absl-py, opencv-python, scipy and six, are already in the environment).
 The environment suite `language_table` (`sold/envs/from_language_table.py`) names tasks
-`{Block4|Block8|NChooseK}_{BlockToBlock|DenseBlockToBlock}[_FixedTarget]`. As in multi_object_fetch, episodes have a
-fixed length: success, which ends Language-Table's episodes, is only reported (`info["success"]`, for the success
-metrics above), and the time limit ends them. Frames are the camera's whole 180x320 images resized to
+`{Block4|Block8|NChooseK}_{BlockToBlock|DenseBlockToBlock|ScaledDenseBlockToBlock}[_FixedTarget]`. As in
+multi_object_fetch, episodes have a fixed length: success, which ends Language-Table's episodes, is only reported
+(`info["success"]`, for the success metrics above), and the time limit ends them. Frames are the camera's whole 180x320 images resized to
 `image_size`, which squashes them about 1.8:1 horizontally for square sizes. Actions are in [-1, 1], as
 multi_object_fetch's, scaled to Language-Table's +-0.1 m moves of the arm.
 [`language_table_block4.yaml`](./configs/environment/language_table_block4.yaml) is BLOCK_4 with a fixed target and the
@@ -235,6 +235,7 @@ python train_autoencoder.py experiment=savi_language_table_block4 dataset.batch_
     dataset.path=../experiments/generate_dataset/language_table_block4 dataset.data_dir=TIMESTAMP
 # Copy its last checkpoint to checkpoints/autoencoder/savi/language_table_block4/latest.ckpt, then:
 python train_sold.py preset=language_table_block4_s5a
+python train_sold.py preset=language_table_block4_scaled_s5a  # The dense reward halved before success; success 1.0.
 ```
 A SAVi trained by SlotFormer's `SOLD_SAVi` wrapper (SOLD's SAVi modules; a `model_N.pth` and its `params.json`) becomes
 such a checkpoint with [`scripts/convert_slotformer_savi.py`](./scripts/convert_slotformer_savi.py), which rebuilds the

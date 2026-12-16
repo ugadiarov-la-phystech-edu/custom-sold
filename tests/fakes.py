@@ -527,5 +527,6 @@ def install_fake_language_table(monkeypatch):
     )
     modules[".environments.language_table"].LanguageTable = FakeLanguageTable
     modules[".environments.rewards.block2block"].BlockToBlockReward = type("BlockToBlockReward", (), {})
-    modules[".environments.rewards.block2block_dense"].DenseBlockToBlockReward = type("DenseBlockToBlockReward", (), {})
+    for reward in ["DenseBlockToBlockReward", "ScaledDenseBlockToBlockReward"]:
+        setattr(modules[".environments.rewards.block2block_dense"], reward, type(reward, (), {}))
     return types.SimpleNamespace(**{name.rpartition(".")[2] or "root": module for name, module in modules.items()})

@@ -1,0 +1,8 @@
+# language_table_block4 with the scaled dense block2block reward (the fork's ScaledDenseBlockToBlockReward): the dense
+# reward halved before success, in (0, 0.5), and 1.0 on success, so an untouched layout near the target pays less than
+# pushing the block onto it.
+defaults:
+  - language_table_block4
+  - _self_
+
+name: Block4_ScaledDenseBlockToBlock_FixedTarget

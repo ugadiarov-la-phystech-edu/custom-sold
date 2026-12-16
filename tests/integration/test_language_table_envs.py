@@ -15,8 +15,8 @@ pytestmark = pytest.mark.language_table
 NAME = "Block4_DenseBlockToBlock_FixedTarget"
 
 
-def make(seed=0, image_size=(64, 64)):
-    return envs.make_env("language_table", NAME, image_size, max_episode_steps=50, action_repeat=2, seed=seed)
+def make(seed=0, image_size=(64, 64), name=NAME):
+    return envs.make_env("language_table", name, image_size, max_episode_steps=50, action_repeat=2, seed=seed)
 
 
 def table_of(env):
@@ -76,6 +76,29 @@ def test_seeds_reproduce_episodes_and_instructions():
     assert instruction == again_instruction and torch.equal(frames, again_frames)
     other_instruction, other_frames = episode(4)
     assert other_instruction != instruction or not torch.equal(other_frames, frames)
+
+
+def test_scaled_dense_reward_is_half_the_dense_one_on_the_same_episode():
+    from language_table.environments.rewards import block2block_dense
+
+    if not hasattr(block2block_dense, "ScaledDenseBlockToBlockReward"):
+        pytest.skip("The installed language-table fork has no ScaledDenseBlockToBlockReward.")
+
+    def episode(name):
+        env = make(seed=9, image_size=(16, 16), name=name)
+        env.reset()
+        rewards, successes = [], []
+        for step in range(10):  # Sweeps the arm through the blocks, so the layout and both terms change.
+            _, reward, _, info = env.step(torch.tensor([0.6 * (-1) ** (step // 5), 0.3], dtype=torch.float32))
+            rewards.append(reward)
+            successes.append(info["success"])
+        return np.array(rewards), successes
+
+    dense, dense_success = episode(NAME)
+    scaled, scaled_success = episode("Block4_ScaledDenseBlockToBlock_FixedTarget")
+    assert dense_success == scaled_success and not any(dense_success)
+    assert np.ptp(dense) > 0  # Rewards before success that change over the episode.
+    assert np.array_equal(scaled, 0.5 * dense) and ((scaled > 0) & (scaled < 1)).all()  # Summed over 2 steps.
 
 
 def test_vector_env_of_real_environments():

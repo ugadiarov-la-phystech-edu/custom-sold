@@ -399,6 +399,7 @@ def table(monkeypatch):
     "name, expected",
     [
         ("Block4_DenseBlockToBlock_FixedTarget", ("BLOCK_4", "DenseBlockToBlock", True)),
+        ("Block4_ScaledDenseBlockToBlock_FixedTarget", ("BLOCK_4", "ScaledDenseBlockToBlock", True)),
         ("Block8_BlockToBlock", ("BLOCK_8", "BlockToBlock", False)),
         ("NChooseK_DenseBlockToBlock", ("N_CHOOSE_K", "DenseBlockToBlock", False)),
     ],
@@ -420,16 +421,17 @@ def test_language_table_rejects_unknown_names(name):
         from_language_table.parse_name(name)
 
 
-def test_language_table_make_env_builds_the_environment_and_wrapper_stack(table):
+@pytest.mark.parametrize("reward", ["DenseBlockToBlock", "ScaledDenseBlockToBlock"])
+def test_language_table_make_env_builds_the_environment_and_wrapper_stack(table, reward):
     from sold.envs.from_language_table import LanguageTableWrapper, make_env
 
-    env = make_env("Block4_DenseBlockToBlock_FixedTarget", (8, 6), max_episode_steps=5, action_repeat=2, seed=3)
+    env = make_env(f"Block4_{reward}_FixedTarget", (8, 6), max_episode_steps=5, action_repeat=2, seed=3)
     assert isinstance(env, Pixels) and isinstance(env.env, TimeLimit) and env.env.max_episode_steps == 5
     assert isinstance(env.env.env, ActionRepeat) and env.env.env.action_repeat == 2
     assert isinstance(env.env.env.env, LanguageTableWrapper)
     assert env.unwrapped.kwargs == dict(
         block_mode=table.blocks.LanguageTableBlockVariants.BLOCK_4,
-        reward_factory=table.block2block_dense.DenseBlockToBlockReward,
+        reward_factory=getattr(table.block2block_dense, f"{reward}Reward"),
         control_frequency=10.0,
         seed=3,
         render_text_in_image=False,  # The instruction must not be printed into the frames.
