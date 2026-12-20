@@ -116,6 +116,10 @@ Note also that `generate_dataset.yaml` defaults to `save_format: png`, while the
 
 ### 3. Missing packages in local conda envs
 
+**Update:** SOLD now runs on MuJoCo 4.1 in the `mof-text4` environment (fbc and multi-object-fetch-with-text
+`master_mujoco4`, see README); `update_mof_text_env.sh` installs the same pinned versions there. The mujoco-py 2.1
+envs below are history.
+
 Status on `victrix`:
 
 | Package | `mof` | `mof-text` |
@@ -561,6 +565,8 @@ This was already true before the fixes. With `num_envs > 1` it is the same: eval
 **Status:** fixed in multi-object-fetch-with-text (`e1c7408`, "Bind each simulation's offscreen buffer before rendering"); `tests/integration/test_mof_envs.py::test_reset_frames_show_the_new_scene_when_environments_alternate` guards it. Runs started with the environment cache (#12) and an older multi_object_fetch are affected, e.g. the PushRed run of 31 Oct; runs with the old code (a new environment per reset) are not.
 
 With several multi_object_fetch environments in one process, such as the one per number of distractors that `VariableDistractorsWrapper` caches (#12), the frame returned by `reset()` was often an earlier image of the same environment instead of the new scene: in 13 of 20 resets with `PushRed_0to4Distractors`, about half of them the last frame of that environment's previous episode. The scene itself was new (object positions and colors differ), and the frames after `step()` were correct; only the first render after another environment had rendered was stale.
+
+Under MuJoCo 4.1 (`mof-text4`), multi-object-fetch-with-text `master_mujoco4` keeps the fix and the test above passes.
 
 Cause, in mujoco_py 2.1: its EGL backend creates one OpenGL context per GPU, shared by all simulations, while each simulation's render context has its own offscreen framebuffer. `MjRenderContext.render` calls `mjr_render` without binding that framebuffer first (`mjr_setBuffer`), so it draws into the framebuffer of the simulation rendered last; `read_pixels` then reads the simulation's own framebuffer, which still holds its previous image, and leaves it bound, so the next render is correct. mujoco_py is unmaintained, so the fix is in `MultiObjectFetchEnv.render`, which binds the simulation's buffer before rendering.
 

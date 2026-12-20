@@ -1,4 +1,4 @@
-"""Environment checks for BUGS_AND_PITFALLS.md items 1 and 3a-3c (they pass in a correctly set-up mof-text env)."""
+"""Environment checks for BUGS_AND_PITFALLS.md items 1 and 3a-3c (they pass in a correctly set-up mof-text4 env)."""
 
 import importlib
 import importlib.metadata as metadata
@@ -36,7 +36,8 @@ def test_03_pinned_versions():
         "tensorboard",
         "av",
         "gym",
-        "mujoco_py",
+        "mujoco",
+        "fbc",
         "multi_object_fetch",
     ],
 )

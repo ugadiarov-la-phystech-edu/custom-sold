@@ -1,6 +1,7 @@
 # Tests
 
-Run everything from the repository root, in the `mof-text` conda environment (`update_mof_text_env.sh` installs pytest).
+Run everything from the repository root, in the `mof-text4` conda environment (`update_mof_text_env.sh` installs pytest). There the Multicolor and Stack
+environment tests skip: multi-object-fetch-with-text's `master_mujoco4` has no such environments.
 
 ```bash
 pytest --cov                         # Must pass, with 100% line coverage of sold/

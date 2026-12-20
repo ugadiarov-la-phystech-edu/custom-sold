@@ -20,7 +20,7 @@ pythonpath = ["."]  # The sold package and tests, without installing.
 addopts = "-ra --strict-markers"
 timeout = 600
 markers = [
-    "mujoco: needs a working mujoco-py and multi_object_fetch with rendering",
+    "mujoco: needs fbc and multi_object_fetch (MuJoCo 4.1) with rendering",
     "language_table: needs pybullet and language_table (the fork with dense rewards and fixed targets)",
     "slow: runs a complete (tiny) training or evaluation script",
 ]

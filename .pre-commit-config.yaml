@@ -1,4 +1,4 @@
-# Lint and format on commit with the mof-text env's ruff (setup: pip install pre-commit && pre-commit install).
+# Lint and format on commit with the mof-text4 env's ruff (setup: pip install pre-commit && pre-commit install).
 # mypy and the tests run in scripts/check.sh.
 repos:
   - repo: local

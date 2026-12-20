@@ -16,7 +16,7 @@
 #   REMOTE_REPO=/path/to/custom-sold    # remote clone whose checkpoints/ is linked
 #   REMOTE_DIR=/tmp/sold-test           # scratch directory, recreated on every run
 #   REMOTE_CONDA_SH=/path/to/conda.sh   # sourced before activating REMOTE_CONDA_ENV
-#   REMOTE_CONDA_ENV=mof-text
+#   REMOTE_CONDA_ENV=mof-text4
 #   REMOTE_THREADS=4                    # OMP/MKL threads
 #   REMOTE_GPU=7                        # optional CUDA_VISIBLE_DEVICES
 #   SOLD_RUN_CHECKPOINTS=/remote/folder # optional, for tests/golden/test_run_checkpoints.py
@@ -32,7 +32,7 @@ REMOTE_TEST_ENV="${REMOTE_TEST_ENV:-$REPO_DIR/scripts/remote_test.env}"
 : "${REMOTE_REPO:?set REMOTE_REPO (see the header of $0)}"
 REMOTE_PORT="${REMOTE_PORT:-22}"
 REMOTE_DIR="${REMOTE_DIR:-/tmp/sold-test}"
-REMOTE_CONDA_ENV="${REMOTE_CONDA_ENV:-mof-text}"
+REMOTE_CONDA_ENV="${REMOTE_CONDA_ENV:-mof-text4}"
 REMOTE_THREADS="${REMOTE_THREADS:-4}"
 
 # LogLevel=ERROR hides OpenSSH's post-quantum key exchange warning.

@@ -1,6 +1,11 @@
-"""The real multi_object_fetch environments through SOLD's wrapper stack (needs mujoco-py with rendering)."""
+"""The real multi_object_fetch environments through SOLD's wrapper stack (needs fbc and MuJoCo 4.1 with rendering).
+
+multi-object-fetch-with-text's master_mujoco4 has no Multicolor or Stack environments: their tests skip without them
+(requires_env, or importorskip of its language package).
+"""
 
 import functools
+import gym
 from hydra import compose, initialize_config_dir
 import numpy as np
 import pytest
@@ -12,6 +17,14 @@ from tests.conftest import CONFIGS_DIR
 import torch
 
 pytestmark = pytest.mark.mujoco
+
+
+def requires_env(env_id):
+    """Skip unless multi_object_fetch registers env_id (master_mujoco4 has no Multicolor or Stack environments)."""
+    import multi_object_fetch  # noqa: F401  (registers the environments)
+
+    if env_id not in gym.envs.registry.env_specs:
+        pytest.skip(f"this multi_object_fetch has no {env_id}")
 
 
 @pytest.mark.parametrize(
@@ -140,6 +153,7 @@ def test_multicolor_episodes_last_their_configs_agent_steps(environment, agent_s
     with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
         cfg = compose("evaluate_sold", overrides=[f"environment@env={environment}"]).env
     name = cfg.name.replace("0to4", "0to0")
+    requires_env(name.replace("0to0", "0"))
     env = envs.make_env("mof", name, (16, 16), cfg.max_episode_steps, cfg.action_repeat)
     try:
         env.reset()
@@ -200,11 +214,7 @@ def test_static_instruction_of_stack_episodes():
 
 def test_stack_liftramp_environment_through_sold_wrappers():
     """configs/environment/stack_onto1_fixed_liftramp.yaml's env (needs multi-object-fetch-with-text with LiftRamp)."""
-    import gym
-
-    pytest.importorskip("multi_object_fetch")  # Registers the envs.
-    if "StackOnto1Fixed_0Distractors_LiftRamp-v1" not in gym.envs.registry.env_specs:
-        pytest.skip("this multi_object_fetch has no LiftRamp reward")
+    requires_env("StackOnto1Fixed_0Distractors_LiftRamp-v1")
     with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
         name = compose("train_sold", overrides=["preset=stack_onto1_fixed_liftramp_s5a"]).model.env.name
     env = envs.make_env("mof", name, (16, 16), 50, 2)
@@ -220,6 +230,7 @@ def test_stack_liftramp_environment_through_sold_wrappers():
 
 def _stack_episode_with_object0_off_the_table(**kwargs):
     """The rewards of a StackOnto1Fixed Shaped episode whose block is moved off the table at the start."""
+    requires_env("StackOnto1Fixed_0Distractors_Shaped-v1")
     env = envs.make_env("mof", "StackOnto1Fixed_0to0Distractors_Shaped-v1", (16, 16), 50, 2, **kwargs)
     try:
         env.reset()

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 #
 # Install the libraries required by custom-sold (SOLD) into an existing
-# multi-object-fetch conda environment, by default "mof-text".
+# multi-object-fetch conda environment, by default "mof-text4".
 #
-# The environment must already contain multi_object_fetch and a working
-# mujoco-py, e.g. created with multi-object-fetch-with-text/create_mof_text_env.sh.
+# The environment must already contain fbc and multi_object_fetch on MuJoCo 4.1,
+# created with create_conda_env.sh of multi-object-fetch-with-text, branch
+# master_mujoco4 (https://github.com/ugadiarov-la-phystech-edu/fbc for fbc).
 #
 # Versions are pinned to a combination verified to run all four SOLD scripts
 # (generate_dataset, train_autoencoder, train_sold, evaluate_sold). See
@@ -14,7 +15,7 @@
 # Usage:
 #   ./update_mof_text_env.sh [-n ENV_NAME] [--lfs-pull] [--smoke-test]
 #
-#   -n, --name NAME   Conda environment to update (default: mof-text)
+#   -n, --name NAME   Conda environment to update (default: mof-text4)
 #   --lfs-pull        Install git-lfs into the env and download the checkpoints
 #   --smoke-test      Run all four SOLD scripts at tiny sizes in a temp dir
 #                     (needs the checkpoints, so implies --lfs-pull)
@@ -22,7 +23,7 @@
 
 set -euo pipefail
 
-ENV_NAME="mof-text"
+ENV_NAME="mof-text4"
 LFS_PULL=false
 SMOKE_TEST=false
 
@@ -70,8 +71,7 @@ PACKAGES=(
 CONSTRAINTS=(
     "numpy==1.24.3"
     "gym==0.17.3"
-    "cython<3"
-    "mujoco-py==2.1.2.14"
+    "mujoco>=4.1,<4.2"
 )
 
 # ---------------------------------------------------------------- conda
@@ -107,11 +107,11 @@ set -u
 log "Environment: $ENV_NAME ($ENV_PREFIX), $(python --version)"
 
 # ------------------------------------------------------ prerequisite check
-log "Checking that multi_object_fetch and mujoco-py work"
-python - <<'EOF' || die "The environment lacks a working multi_object_fetch / mujoco-py. Create it with create_mof_text_env.sh first."
+log "Checking that fbc and multi_object_fetch work"
+python - <<'EOF' || die "The environment lacks fbc / multi_object_fetch. Create it with multi-object-fetch-with-text's create_conda_env.sh (branch master_mujoco4) first."
 import warnings
 warnings.filterwarnings("ignore")
-import mujoco_py, multi_object_fetch
+import fbc, mujoco, multi_object_fetch
 print("multi_object_fetch:", multi_object_fetch.__file__)
 EOF
 
@@ -132,7 +132,7 @@ import warnings
 warnings.filterwarnings("ignore")
 import importlib
 mods = ["torch", "torchvision", "lightning", "hydra", "omegaconf", "rich", "termcolor",
-        "matplotlib", "tensorboard", "tensorboardX", "av", "moviepy", "wandb", "numpy", "gym", "mujoco_py", "pytest"]
+        "matplotlib", "tensorboard", "tensorboardX", "av", "moviepy", "wandb", "numpy", "gym", "mujoco", "fbc", "pytest"]
 for name in mods:
     module = importlib.import_module(name)
     print(f"  {name:<14} {getattr(module, '__version__', 'ok')}")

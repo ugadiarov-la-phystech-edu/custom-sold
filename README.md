@@ -15,18 +15,34 @@
 
 ## Installation
 ### Conda
-Start by installing the [multi-object-fetch](https://github.com/maltemosbach/multi-object-fetch) environment suite.
-Then add the SOLD dependencies to the conda environment by running:
+SOLD runs on MuJoCo 4.1 through [fbc](https://github.com/ugadiarov-la-phystech-edu/fbc), the MuJoCo 4.1 port of
+fetch-block-construction, and [multi-object-fetch-with-text](https://github.com/AntoninaKOR/multi-object-fetch-with-text),
+branch `master_mujoco4`. No MuJoCo binaries, licence key or `LD_LIBRARY_PATH` settings are needed.
+Clone both next to this repository and create the `mof-text4` conda environment (Python 3.11) with them:
 ```bash
-conda env update -n mof -f apptainer/environment.yml
+git clone https://github.com/ugadiarov-la-phystech-edu/fbc.git ../fbc
+git clone -b master_mujoco4 https://github.com/AntoninaKOR/multi-object-fetch-with-text.git ../multi-object-fetch-with-text
+cd ../multi-object-fetch-with-text
+sed -i '1s/.*/name: mof-text4/' environment.yml && ./create_conda_env.sh && git checkout environment.yml
+cd -
 ```
-Then install this repository's `sold` package into the environment (editable, so changes apply directly):
+Then add SOLD's pinned dependencies to the environment and install this repository's `sold` package (editable, so
+changes apply directly):
 ```bash
-pip install --no-deps -e .
+./update_mof_text_env.sh            # -n NAME for another environment; --lfs-pull, --smoke-test (see its header)
 ```
 
+fbc's physics mode is set by `FBC_PHYSICS` (default `native`: plain MuJoCo 4.1, the fastest). `standard` and `exact`
+restore more of mujoco-py 2.1's behaviour, at 2-9x the cost per step (see fbc's README). The released checkpoints were
+trained on mujoco-py 2.1.
+
+`master_mujoco4` has no Multicolor or Stack environments, so the `*_multicolor*` and `stack_onto1_fixed*` presets do
+not run with it. multi-object-fetch-with-text's `dev_mujoco4` branch ports them to MuJoCo 4.1 (without the Shaped and
+LiftRamp Stack rewards, which only its mujoco-py 2.1 branch `stack-shaped-reward` has).
+
 ### Apptainer
-Alternatively, we provide an [`Apptainer`](apptainer/multi_object_fetch.def) build file to simplify installation.
+Alternatively, we provide an [`Apptainer`](apptainer/multi_object_fetch.def) build file to simplify installation
+(the same MuJoCo 4.1 stack; untested so far).
 To build the `.sif` image, run:
 ```bash
 cd apptainer && apptainer build sold.sif multi_object_fetch.def
@@ -179,7 +195,8 @@ unless `success_last_n=...` is given).
 ### Static text instructions
 In multi_object_fetch's Multicolor tasks the target's color changes every episode and is named only by the instruction
 (e.g. "reach the turquoise object"); they need the language package of
-[multi-object-fetch-with-text](https://github.com/AntoninaKOR/multi-object-fetch-with-text) (branch `dev-render-fix`).
+[multi-object-fetch-with-text](https://github.com/AntoninaKOR/multi-object-fetch-with-text) (branch `dev-render-fix`),
+on MuJoCo 4.1 its `dev_mujoco4` branch (see [Installation](#installation)).
 An environment config's `instruction: {max_length: L}` gives the agent the episode's whole instruction from the first
 step, as T5 token ids (`sold/envs/wrappers/instruction.py`); they are stored with every step in the replay buffer.
 With `model.language`, the reward predictor, actor and critic read it: in every head the instruction's words attend

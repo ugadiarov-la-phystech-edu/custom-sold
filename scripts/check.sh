@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# All checks: lint, formatting, types, and tests with coverage. Run in the mof-text env; extra arguments go to pytest.
+# All checks: lint, formatting, types, and tests with coverage. Run in the mof-text4 env; extra arguments go to pytest.
 #
 #   scripts/check.sh            # Everything
 #   scripts/check.sh -x -q      # Stop the tests at the first failure, quietly
