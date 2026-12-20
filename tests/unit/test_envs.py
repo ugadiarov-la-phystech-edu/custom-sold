@@ -23,6 +23,13 @@ def test_make_env_selects_egl(monkeypatch):
     assert os.environ["MUJOCO_GL"] == "egl"
 
 
+@pytest.mark.parametrize("backend", ["osmesa", "egl"])
+def test_make_env_keeps_a_chosen_rendering_backend(monkeypatch, backend):
+    monkeypatch.setenv("MUJOCO_GL", backend)
+    fakes.make_fake_env()
+    assert os.environ["MUJOCO_GL"] == backend
+
+
 def test_action_repeat_accumulates_reward_and_stops_on_done():
     env = ActionRepeat(fakes.FakePixelEnv(episode_length=3), action_repeat=2)
     env.reset()
