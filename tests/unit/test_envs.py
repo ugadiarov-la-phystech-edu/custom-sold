@@ -23,11 +23,16 @@ def test_make_env_selects_egl(monkeypatch):
     assert os.environ["MUJOCO_GL"] == "egl"
 
 
-@pytest.mark.parametrize("backend", ["osmesa", "egl"])
-def test_make_env_keeps_a_chosen_rendering_backend(monkeypatch, backend):
-    monkeypatch.setenv("MUJOCO_GL", backend)
+def test_make_env_keeps_a_chosen_rendering_backend(monkeypatch):
+    monkeypatch.setenv("MUJOCO_GL", "osmesa")
     fakes.make_fake_env()
-    assert os.environ["MUJOCO_GL"] == backend
+    assert os.environ["MUJOCO_GL"] == "osmesa"
+
+
+def test_make_env_selects_egl_for_an_empty_rendering_backend(monkeypatch):
+    monkeypatch.setenv("MUJOCO_GL", "")  # MuJoCo would take an empty MUJOCO_GL for glfw, which needs a display.
+    fakes.make_fake_env()
+    assert os.environ["MUJOCO_GL"] == "egl"
 
 
 def test_action_repeat_accumulates_reward_and_stops_on_done():
