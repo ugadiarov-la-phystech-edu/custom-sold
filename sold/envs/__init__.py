@@ -24,7 +24,8 @@ def make_env(
         raise ValueError(f"Instructions need the gym, mof or language_table suite, got {suite!r}.")
     if not end_on_drop and suite != "mof":
         raise ValueError(f"end_on_drop=False needs the mof suite, got {suite!r}.")
-    os.environ["MUJOCO_GL"] = "egl"  # MuJoCo rendering backend; set before importing a MuJoCo suite.
+    # MuJoCo rendering backend: EGL unless chosen (osmesa renders on the CPU); set before importing a MuJoCo suite.
+    os.environ.setdefault("MUJOCO_GL", "egl")
     if suite == "gym":
         env = make_gym_env(name, image_size, max_episode_steps, action_repeat, seed)
     elif suite == "mof":
