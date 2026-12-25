@@ -36,7 +36,7 @@ fbc's physics mode is set by `FBC_PHYSICS` (default `native`: plain MuJoCo 4.1, 
 restore more of mujoco-py 2.1's behaviour, at 2-9x the cost per step (see fbc's README). The released checkpoints were
 trained on mujoco-py 2.1.
 
-`master_mujoco4` has no Multicolor or Stack environments, so the `*_multicolor*` and `stack_onto1_fixed*` presets do
+`master_mujoco4` has no Multicolor or Stack environments, so the `*_multicolor*` and `stack_onto1*` presets do
 not run with it. multi-object-fetch-with-text's `dev_mujoco4` branch ports them to MuJoCo 4.1 (without the Shaped and
 LiftRamp Stack rewards, which only its mujoco-py 2.1 branch `stack-shaped-reward` has).
 
@@ -209,6 +209,7 @@ python train_sold.py preset=reach_multicolor_s5a   # Also push_multicolor_s5a an
 python train_sold.py preset=stack_onto1_fixed_s5a  # StackOnto1Fixed with the Staged reward.
 python train_sold.py preset=stack_onto1_fixed_shaped_s5a  # The Shaped reward and 2 grounding layers.
 python train_sold.py preset=stack_onto1_fixed_liftramp_s5a  # Shaped's, with a steep ramp over the first 3 cm of lift.
+python train_sold.py preset=stack_onto1_liftramp_s5a  # The LiftRamp reward on StackOnto1, whose base block is free.
 # Vision-only baseline: switch off the instruction and the heads' language together, under its own experiment name.
 python train_sold.py preset=reach_multicolor_s5a model.env.instruction=null model.language=null \
     experiment=reach_multicolor_4layers_savi7_vision

@@ -265,6 +265,7 @@ def test_the_actor_squashes_its_mean_by_default(preset):
         ("stack_onto1_fixed_s5a", False),
         ("stack_onto1_fixed_shaped_s5a", False),
         ("stack_onto1_fixed_liftramp_s5a", False),
+        ("stack_onto1_liftramp_s5a", False),
         ("push_red", None),
     ],
 )
@@ -305,6 +306,20 @@ def test_stack_liftramp_preset_is_the_shaped_one_with_the_liftramp_reward():
             ],
         )
     assert liftramp == shaped
+
+
+def test_stack_onto1_liftramp_preset_is_the_fixed_one_with_a_free_base():
+    with initialize_config_dir(config_dir=str(CONFIGS_DIR), version_base=None):
+        free = compose("train_sold", overrides=["preset=stack_onto1_liftramp_s5a"])
+        fixed = compose(
+            "train_sold",
+            overrides=[
+                "preset=stack_onto1_fixed_liftramp_s5a",
+                "experiment=stack_onto1_liftramp_4layers_savi8_s5a_ground2",
+                "model.env.name=StackOnto1_0to4Distractors_LiftRamp-v1",
+            ],
+        )
+    assert free == fixed
 
 
 @pytest.mark.parametrize(
