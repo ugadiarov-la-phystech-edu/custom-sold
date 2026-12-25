@@ -192,6 +192,7 @@ python train_sold.py preset=reach_multicolor_s5a   # Also push_multicolor_s5a an
 python train_sold.py preset=stack_onto1_fixed_s5a  # StackOnto1Fixed with the Staged reward.
 python train_sold.py preset=stack_onto1_fixed_shaped_s5a  # The Shaped reward and 2 grounding layers.
 python train_sold.py preset=stack_onto1_fixed_liftramp_s5a  # Shaped's, with a steep ramp over the first 3 cm of lift.
+python train_sold.py preset=stack_onto1_liftramp_s5a  # The LiftRamp reward on StackOnto1, whose base block is free.
 # Vision-only baseline: switch off the instruction and the heads' language together, under its own experiment name.
 python train_sold.py preset=reach_multicolor_s5a model.env.instruction=null model.language=null \
     experiment=reach_multicolor_4layers_savi7_vision

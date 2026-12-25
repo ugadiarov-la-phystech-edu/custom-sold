@@ -1,0 +1,7 @@
+# stack_onto1_fixed_liftramp with a free base block: it can be pushed or knocked off the table, and the block's goal
+# moves with it.
+defaults:
+  - stack_onto1_fixed_liftramp
+  - _self_
+
+name: StackOnto1_0to4Distractors_LiftRamp-v1

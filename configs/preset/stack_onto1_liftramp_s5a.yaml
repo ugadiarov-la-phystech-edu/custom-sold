@@ -1,0 +1,8 @@
+# @package _global_
+# stack_onto1_fixed_liftramp_s5a on StackOnto1, whose base block is free instead of welded in place (needs
+# multi-object-fetch-with-text branch stack-shaped-reward with LiftRamp).
+defaults:
+  - stack_onto1_fixed_liftramp_s5a
+  - override /environment@model.env: stack_onto1_liftramp
+
+experiment: stack_onto1_liftramp_4layers_savi8_s5a_ground2
