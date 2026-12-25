@@ -37,8 +37,8 @@ restore more of mujoco-py 2.1's behaviour, at 2-9x the cost per step (see fbc's 
 trained on mujoco-py 2.1.
 
 `master_mujoco4` has no Multicolor or Stack environments, so the `*_multicolor*` and `stack_onto1*` presets do
-not run with it. multi-object-fetch-with-text's `dev_mujoco4` branch ports them to MuJoCo 4.1 (without the Shaped and
-LiftRamp Stack rewards, which only its mujoco-py 2.1 branch `stack-shaped-reward` has).
+not run with it. multi-object-fetch-with-text's `dev_mujoco4` branch has them on MuJoCo 4.1, including the Shaped and
+LiftRamp Stack rewards.
 
 ### Apptainer
 Alternatively, we provide an [`Apptainer`](apptainer/multi_object_fetch.def) build file to simplify installation
