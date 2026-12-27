@@ -25,6 +25,7 @@ from sold.modeling.autoencoder.savi.predictor import (
 )
 from tests.conftest import CONFIGS_DIR, make_tiny_savi
 import torch
+import torch.nn.functional as F
 from unittest import mock
 
 
@@ -143,6 +144,56 @@ def test_savi_encoder_and_decoder_shapes():
     assert rgbs.min() >= 0 and rgbs.max() <= 1
     with pytest.raises(ValueError, match="slot dimension"):
         decoder(torch.randn(2, 3, 4))
+
+
+def _broadcast_decode(decoder, slots):
+    """The decoder as Slot Attention describes it: every slot copied to every pixel, plus the positions."""
+    batch_size, num_slots, slot_dim = slots.size()
+    images = slots.reshape(-1, 1, 1, slot_dim).expand(-1, *decoder.image_size, -1)
+    images = decoder.positional_embedding(images).permute(0, 3, 1, 2)
+    decoded = decoder.encoder(images).reshape(batch_size, -1, 4, *decoder.image_size)
+    rgbs, mask_logits = decoded.split([3, 1], dim=2)
+    return torch.clamp(rgbs, 0, 1), F.softmax(mask_logits, dim=1)
+
+
+@pytest.mark.parametrize(
+    "image_size, kernel_size, convolved",
+    [((8, 8), 5, 1), ((7, 9), 4, 1), ((9, 6), 2, 1), ((5, 5), 5, 1), ((8, 8), 1, 1), ((4, 6), 5, 6)],
+    ids=["kernel5", "even_kernel", "kernel2", "image_equal_to_kernel", "kernel1", "image_smaller_than_kernel"],
+)
+def test_savi_decoder_equals_decoding_the_broadcast_slots(image_size, kernel_size, convolved):
+    # Its first convolution layer gets one image, the positions: the slots are convolved as kernel-sized images. Only
+    # over an image smaller than the kernel, which has other border cases, does it get the broadcast slots (6 images).
+    decoder = SaviCnnDecoder(image_size, [6, 4], [kernel_size, 3], [1, 1], in_channels=5).double()
+    shapes = []
+    decoder.encoder[0].register_forward_hook(lambda _, inputs, output: shapes.append(tuple(inputs[0].shape)))
+    slots = torch.randn(2, 3, 5, dtype=torch.float64, requires_grad=True)
+    weights = [torch.randn(2, 3, channels, *image_size, dtype=torch.float64) for channels in (3, 1)]
+    inputs = [slots, *decoder.parameters()]
+
+    outputs, expected = decoder(slots), _broadcast_decode(decoder, slots)
+    assert shapes == [(convolved, 5, *image_size), (6, 5, *image_size)]  # The decoder's call, then the reference's.
+    for output, reference in zip(outputs, expected):
+        assert torch.allclose(output, reference, rtol=0, atol=1e-12)
+    gradients = torch.autograd.grad(sum((o * w).sum() for o, w in zip(outputs, weights)), inputs)
+    expected_gradients = torch.autograd.grad(sum((o * w).sum() for o, w in zip(expected, weights)), inputs)
+    for gradient, reference in zip(gradients, expected_gradients):
+        assert reference.abs().max() > 0 and torch.allclose(gradient, reference, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "first_layer",
+    [dict(kernel_size=5, padding=2), dict(kernel_size=3, padding=2, dilation=2)],
+    ids=["padded", "dilated"],
+)
+def test_savi_decoder_with_a_plain_convolution_equals_decoding_the_broadcast_slots(first_layer):
+    # Decoders pickled into older checkpoints hold torch's Conv2d with its own padding instead of SamePadConv2d. A
+    # dilated one has other border cases than a kernel-sized image: it gets the broadcast slots.
+    decoder = SaviCnnDecoder((8, 8), [6, 4], [5, 3], [1, 1], in_channels=5)
+    decoder.encoder[0] = torch.nn.Conv2d(5, 6, **first_layer)
+    slots = torch.randn(2, 3, 5, dtype=torch.float64)
+    for output, reference in zip(decoder.double()(slots), _broadcast_decode(decoder, slots)):
+        assert torch.allclose(output, reference, rtol=0, atol=1e-12)
 
 
 @pytest.mark.parametrize(
